@@ -1,4 +1,4 @@
-import { readStorage } from "../storage-format.js";
+import { storage } from "../storage-format.js";
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Run, Session, Visit, Workflow } from "../model.js";
@@ -211,7 +211,7 @@ export class RunReader {
   list(): RunSummaryDTO[] {
     const db = this.connection();
     if (!db) return [];
-    const rows = readStorage(db, () => db
+    const rows = storage.read(db, () => db
       .prepare(
         `SELECT body FROM sessions ORDER BY finished IS NOT NULL, updated DESC LIMIT ?`,
       )
@@ -231,7 +231,7 @@ export class RunReader {
     if (!RUN_ID.test(id)) return undefined;
     const db = this.connection();
     if (!db) return undefined;
-    const row = readStorage(db, () => db
+    const row = storage.read(db, () => db
       .prepare(
         "SELECT body FROM sessions JOIN run_ids ON sessions.id = run_ids.root WHERE run_ids.id = ?",
       )

@@ -167,7 +167,7 @@ export function startViewer(options: ViewerOptions) {
       }
       return json(res, 404, { error: "NOT_FOUND" });
     } catch (error) {
-      if (error instanceof Problem && error.code === "UNSUPPORTED_STORAGE_FORMAT")
+      if (error instanceof Problem && (error.code === "UNSUPPORTED_STORAGE_FORMAT" || error.code === "STORAGE_MIGRATION_REQUIRED"))
         return json(res, 409, {error: error.code, message: error.message});
       // Internal details such as paths and SQL errors stay on this machine.
       return json(res, 500, {

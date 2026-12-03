@@ -1,8 +1,4 @@
-import {
-  checkStorageFormat,
-  migrateStorage,
-  readStorage,
-} from "./storage-format.js";
+import { storage } from "./storage-format.js";
 import { Context, Effect, Exit, Layer } from "effect";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
@@ -98,21 +94,21 @@ class Repository {
   constructor(readonly db: DatabaseSync) {}
 
   inspect<T>(read: () => T) {
-    return readStorage(this.db, read);
+    return storage.read(this.db, read);
   }
 
   transaction<A, E, R>(effect: Effect.Effect<A, E, R>) {
     return Effect.acquireUseRelease(
-      attempt(() => this.db.exec("BEGIN IMMEDIATE")),
-      () =>
-        Effect.zipRight(
-          attempt(() => migrateStorage(this.db)),
-          effect,
-        ),
+      attempt(() => storage.beginWrite(this.db)),
+      () => effect,
       (_, exit) =>
-        Effect.sync(() =>
-          this.db.exec(Exit.isSuccess(exit) ? "COMMIT" : "ROLLBACK"),
-        ),
+        Effect.sync(() => {
+          try {
+            if (Exit.isSuccess(exit)) this.db.exec("COMMIT");
+          } finally {
+            if (this.db.isTransaction) this.db.exec("ROLLBACK");
+          }
+        }),
     );
   }
 
@@ -201,7 +197,7 @@ export const localStore = (project: string, readOnly: boolean) =>
         try {
           db.exec("PRAGMA busy_timeout=15000; PRAGMA foreign_keys=ON;");
           if (!readOnly) {
-            checkStorageFormat(db);
+            storage.check(db);
             db.exec("PRAGMA journal_mode=WAL");
           }
           return new Repository(db);

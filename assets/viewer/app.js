@@ -112,7 +112,10 @@ function route() {
 async function getJSON(path) {
   const res = await fetch(path, { cache: "no-store", headers: { Accept: "application/json" } });
   if (res.status === 404) return { missing: true };
-  if (res.status === 409) throw new Error("Update viewer");
+  if (res.status === 409) {
+    const { error } = await res.json();
+    throw new Error(error === "STORAGE_MIGRATION_REQUIRED" ? "Run overmaind migrate" : "Update viewer");
+  }
   if (!res.ok) throw new Error("HTTP " + res.status);
   return { value: await res.json() };
 }
@@ -139,7 +142,7 @@ async function refresh() {
       } else state.session = null;
       render();
     } catch (e) {
-      setLive("offline", e.message === "Update viewer" ? "Update viewer" : "Offline");
+      setLive("offline", ["Update viewer", "Run overmaind migrate"].includes(e.message) ? e.message : "Offline");
     } finally {
       inflight = null;
       if (again) {

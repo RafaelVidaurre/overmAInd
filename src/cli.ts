@@ -12,6 +12,7 @@ import {
   release,
   repeat,
 } from "./ownership.js";
+import { storage } from "./storage-format.js";
 import { display } from "./display.js";
 import { projectRoot } from "./project.js";
 import { Library } from "./markdown.js";
@@ -43,6 +44,7 @@ const help = `overmAInd · follow a Markdown workflow
   show WORKFLOW                    Read instructions, outcomes and routes
   validate [WORKFLOW]              Check definitions and references
   start WORKFLOW [--input JSON]    Start a local run and get the next instructions
+  migrate                          Upgrade this project’s run storage without advancing runs
   runs                             List local runs
   status RUN                       Inspect the last recorded state
   resume RUN [--agent NAME]         Acquire one available visit and return instructions
@@ -89,6 +91,7 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
   validate: { min: 0, max: 1 },
   start: { min: 1, max: 1, flags: ["input", "agent"] },
   runs: { min: 0, max: 0 },
+  migrate: { min: 0, max: 0 },
   status: { min: 1, max: 1 },
   next: { min: 1, max: 1, flags: ["agent", "visit", "claim"] },
   resume: {
@@ -253,6 +256,10 @@ function main() {
     (cmd === "prune" && !values.apply);
   const operations = Effect.gen(function* () {
     const db = yield* Store;
+    if (cmd === "migrate")
+      return yield* db.transaction(
+        Effect.succeed({ storageFormat: storage.version }),
+      );
     if (cmd === "runs")
       return yield* attempt(() => db.inspect(() => db.list()) ?? []);
     if (cmd === "history" || cmd === "status") {
