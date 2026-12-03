@@ -1,0 +1,49 @@
+{
+  "name": "overmaind",
+  "version": "0.1.0",
+  "description": "Follow composable Markdown workflows from the terminal.",
+  "type": "module",
+  "bin": {
+    "overmaind": "bin/overmaind"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "assets",
+    "README.md",
+    ".overmaind/workflows/editorial",
+    ".overmaind/steps/editorial",
+    "docs/examples",
+    "GLOSSARY.md",
+    "docs/scope.md",
+    "docs/adr",
+    "skills"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepare": "npm run build",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "package:skills": "npm run build && node scripts/package-skills.mjs"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^3.1.4",
+    "effect": "^3.22.6",
+    "mdast-util-to-string": "^4.0.0",
+    "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.5",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/mdast": "^4.0.4",
+    "@types/node": "^24.19.4",
+    "typescript": "~5.9.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RafaelVidaurre/overmAInd.git"
+  }
+}

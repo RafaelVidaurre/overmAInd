@@ -1,0 +1,203 @@
+import { readFileSync } from "node:fs";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
+import { isIP } from "node:net";
+import { basename } from "node:path";
+import { RunReader } from "./reader.js";
+
+const ASSETS = new URL("../../assets/viewer/", import.meta.url);
+const TYPES: Record<string, string> = {
+  "index.html": "text/html; charset=utf-8",
+  "app.js": "text/javascript; charset=utf-8",
+  "app.css": "text/css; charset=utf-8",
+  "icon.svg": "image/svg+xml",
+};
+const MAX_STREAMS = 32;
+const POLL_MS = 400;
+const HEARTBEAT_MS = 15000;
+
+const SECURITY_HEADERS = {
+  "Content-Security-Policy":
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "Cross-Origin-Opener-Policy": "same-origin",
+};
+
+export const isLoopback = (host: string) =>
+  host === "localhost" ||
+  host === "::1" ||
+  (isIP(host) === 4 && host.startsWith("127."));
+
+export interface ViewerOptions {
+  project: string;
+  database: string;
+  host: string;
+  port: number;
+  allowHosts?: string[];
+}
+
+function hostname(header: string | undefined) {
+  if (!header) return undefined;
+  const bracket = /^\[([^\]]+)\](?::\d+)?$/.exec(header);
+  if (bracket) return bracket[1].toLowerCase();
+  return header.replace(/:\d+$/, "").toLowerCase();
+}
+
+export function startViewer(options: ViewerOptions) {
+  const reader = new RunReader(options.database);
+  const assets = new Map<string, Buffer>();
+  for (const name of Object.keys(TYPES))
+    assets.set(name, readFileSync(new URL(name, ASSETS)));
+
+  // Requests must name this server, so a page on another origin cannot read
+  // the API through DNS rebinding.
+  const allowed = new Set(
+    ["localhost", "127.0.0.1", "::1", options.host, ...(options.allowHosts ?? [])]
+      .map((h) => h.toLowerCase().replace(/^\[|\]$/g, "")),
+  );
+
+  const streams = new Set<ServerResponse>();
+  let version = "";
+  let timer: NodeJS.Timeout | undefined;
+  let beat: NodeJS.Timeout | undefined;
+
+  const poll = () => {
+    let next: string;
+    try {
+      next = reader.version();
+    } catch {
+      next = "error";
+    }
+    if (next === version) return;
+    version = next;
+    for (const res of streams)
+      res.write("event: change\ndata: " + JSON.stringify({ version }) + "\n\n");
+  };
+
+  const watch = () => {
+    if (timer) return;
+    timer = setInterval(poll, POLL_MS);
+    beat = setInterval(() => {
+      for (const res of streams) res.write(": keepalive\n\n");
+    }, HEARTBEAT_MS);
+  };
+  const unwatch = () => {
+    if (streams.size) return;
+    clearInterval(timer);
+    clearInterval(beat);
+    timer = beat = undefined;
+  };
+
+  const send = (
+    res: ServerResponse,
+    status: number,
+    body: string | Buffer,
+    type: string,
+    extra: Record<string, string> = {},
+  ) => {
+    res.writeHead(status, {
+      ...SECURITY_HEADERS,
+      "Content-Type": type,
+      "Cache-Control": "no-store",
+      ...extra,
+    });
+    res.end(body);
+  };
+  const json = (res: ServerResponse, status: number, value: unknown) =>
+    send(res, status, JSON.stringify(value), "application/json; charset=utf-8");
+
+  const handle = (req: IncomingMessage, res: ServerResponse) => {
+    const host = hostname(req.headers.host);
+    if (!host || !allowed.has(host))
+      return json(res, 421, { error: "MISDIRECTED", message: "Unknown host." });
+    if (req.method !== "GET" && req.method !== "HEAD")
+      return send(res, 405, "", "text/plain", { Allow: "GET, HEAD" });
+    try {
+      const path = new URL(req.url ?? "/", "http://viewer.invalid").pathname;
+      if (path === "/" || path === "/index.html")
+        return send(res, 200, assets.get("index.html")!, TYPES["index.html"]);
+      if (path.startsWith("/assets/")) {
+        const name = path.slice("/assets/".length);
+        const body = assets.get(name);
+        if (!body || name === "index.html")
+          return json(res, 404, { error: "NOT_FOUND" });
+        return send(res, 200, body, TYPES[name]);
+      }
+      if (path === "/api/project")
+        return json(res, 200, { name: basename(options.project) });
+      if (path === "/api/runs") return json(res, 200, reader.list());
+      if (path.startsWith("/api/runs/")) {
+        const session = reader.session(
+          decodeURIComponent(path.slice("/api/runs/".length)),
+        );
+        if (!session)
+          return json(res, 404, {
+            error: "NOT_FOUND",
+            message: "Unknown run in this project.",
+          });
+        return json(res, 200, session);
+      }
+      if (path === "/api/events") {
+        if (streams.size >= MAX_STREAMS)
+          return json(res, 503, { error: "BUSY" });
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-store",
+          Connection: "keep-alive",
+        });
+        res.write("retry: 2000\n\n");
+        // Deliver pending changes to current subscribers before this reader joins.
+        poll();
+        res.write("event: change\ndata: " + JSON.stringify({ version }) + "\n\n");
+        streams.add(res);
+        watch();
+        req.on("close", () => {
+          streams.delete(res);
+          unwatch();
+        });
+        return;
+      }
+      return json(res, 404, { error: "NOT_FOUND" });
+    } catch {
+      // Internal details such as paths and SQL errors stay on this machine.
+      return json(res, 500, {
+        error: "UNAVAILABLE",
+        message: "The run database could not be read.",
+      });
+    }
+  };
+
+  const server = createServer(handle);
+  server.on("close", () => {
+    clearInterval(timer);
+    clearInterval(beat);
+    reader.close();
+  });
+  const close = () =>
+    new Promise<void>((resolve) => {
+      for (const res of streams) res.end();
+      streams.clear();
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  const listening = new Promise<{ url: string }>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port, options.host, () => {
+      const address = server.address();
+      const port =
+        address && typeof address === "object" ? address.port : options.port;
+      const shown = options.host.includes(":")
+        ? "[" + options.host + "]"
+        : options.host;
+      resolve({ url: "http://" + shown + ":" + port + "/" });
+    });
+  });
+  return { server, listening, close };
+}

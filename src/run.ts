@@ -1,0 +1,504 @@
+import { randomUUID } from "node:crypto";
+import { Effect } from "effect";
+import {
+  digest,
+  destination,
+  fields,
+  Problem,
+  requireThat,
+  type Fields,
+  type Json,
+  type Run,
+  type Session,
+  type Step,
+  type Visit,
+  type Workflow,
+} from "./model.js";
+import {
+  cursor,
+  frontier,
+  isCall,
+  live,
+  manual,
+  worklist,
+  childCount,
+} from "./frontier.js";
+import { Checks } from "./services.js";
+
+const now = () => new Date().toISOString();
+
+const same = (a: unknown, b: unknown) => digest(a) === digest(b);
+
+function resolveValue(spec: Json, env: Fields): Json {
+  if (Array.isArray(spec)) return spec.map((v) => resolveValue(v, env));
+  if (fields(spec)) return bind(spec, env);
+  if (typeof spec !== "string" || !spec.startsWith("$")) return spec;
+  if (spec.startsWith("$$")) return spec.slice(1);
+  let value: Json = env;
+  for (const part of spec.slice(1).split(".")) {
+    requireThat(
+      (fields(value) || Array.isArray(value)) && Object.hasOwn(value, part),
+      "Missing value for " + spec,
+    );
+    value = (value as Fields)[part];
+  }
+  return value;
+}
+
+function bind(spec: Fields, env: Fields): Fields {
+  return Object.fromEntries(
+    Object.entries(spec).map(([k, v]) => [k, resolveValue(v, env)]),
+  );
+}
+
+function context(run: Run): Fields {
+  const completed = live(run).filter((v) => v.ended);
+  return {
+    input: run.inputs,
+    last: completed.at(-1)?.result ?? null,
+    steps: Object.fromEntries(completed.map((v) => [v.step, v.result ?? null])),
+  };
+}
+
+function checkInputs(flow: Workflow, inputs: Fields) {
+  requireThat(
+    same([...flow.inputs].sort(), Object.keys(inputs).sort()),
+    flow.file + " expects inputs: " + (flow.inputs.join(", ") || "(none)"),
+  );
+}
+
+function newRun(flow: Workflow, inputs: Fields, parent?: string): Run {
+  checkInputs(flow, inputs);
+  return { id: randomUUID(), file: flow.file, parent, inputs, visits: [] };
+}
+
+export function start(
+  defs: Session["definitions"],
+  file: string,
+  inputs: Fields,
+): Session {
+  const root = newRun(defs[file], inputs);
+  return {
+    id: root.id,
+    created: now(),
+    updated: now(),
+    runs: { [root.id]: root },
+    definitions: defs,
+  };
+}
+
+function signature(step: Step) {
+  const { routes: _routes, ...execution } = step;
+  return digest({ ...execution, outcomes: [...step.outcomes].sort() });
+}
+
+function finishVisit(
+  flow: Workflow,
+  step: Step,
+  visit: Visit,
+  outcome: string,
+  result: Json,
+) {
+  requireThat(
+    step.outcomes.includes(outcome),
+    "Expected an outcome from: " + step.outcomes.join(", "),
+  );
+  visit.result = result;
+  visit.outcome = outcome;
+  visit.next = destination(flow, step, outcome);
+  visit.ended = now();
+  const wait = visit.waits?.at(-1);
+  if (wait && !wait.until) wait.until = visit.ended;
+}
+
+function retire(session: Session, run: Run) {
+  run.superseded = true;
+  for (const v of run.visits)
+    for (const id of v.children) retire(session, session.runs[id]);
+}
+
+// Replay the path actually taken. A change to an unvisited branch does not
+// erase work. Preserve invalidated visits as part of the historical record.
+export function reconcile(session: Session, defs: Session["definitions"]) {
+  if (session.finished || same(defs, session.definitions)) return;
+  checkInputs(
+    defs[session.runs[session.id].file],
+    session.runs[session.id].inputs,
+  );
+  function replay(run: Run): boolean {
+    const flow = defs[run.file];
+    let expected: string | null = flow.steps[0].id;
+    let invalid = false;
+    for (const v of live(run)) {
+      const step = flow.steps.find((s) => s.id === v.step);
+      if (expected !== v.step || !step || signature(step) !== v.signature)
+        invalid = true;
+      if (!invalid && step && isCall(step)) {
+        for (const id of v.children) {
+          const child = session.runs[id];
+          // A changed child interface invalidates the parent's call.
+          if (
+            !same(
+              [...defs[child.file].inputs].sort(),
+              Object.keys(child.inputs).sort(),
+            )
+          ) {
+            invalid = true;
+            break;
+          }
+          const changed = replay(child);
+          if (v.ended && changed) {
+            // Keep the child run IDs and their independent progress. Revisit
+            // the join and the parent's downstream work with the new outputs.
+            if (!invalid) {
+              run.visits.push({
+                id: randomUUID(),
+                step: v.step,
+                title: step.title,
+                instructions: step.instructions,
+                revision: flow.revision,
+                signature: v.signature,
+                inputs: v.inputs,
+                previous: v.previous,
+                started: now(),
+                children: [...v.children],
+              });
+              v.superseded = now();
+            }
+            invalid = true;
+          }
+        }
+      }
+      if (v.superseded) continue;
+      if (invalid || !step) {
+        v.superseded = now();
+        for (const id of v.children) retire(session, session.runs[id]);
+        continue;
+      }
+      if (v.ended) {
+        expected = destination(flow, step, v.outcome!);
+        if (v.next !== expected) {
+          (v.reroutes ??= []).push({
+            from: v.next ?? null,
+            to: expected,
+            revision: flow.revision,
+          });
+          v.next = expected;
+        }
+      }
+    }
+    const previous = run.outputs;
+    delete run.outputs;
+    if (expected === null && !invalid)
+      run.outputs = bind(flow.outputs, context(run));
+    return invalid || JSON.stringify(previous) !== JSON.stringify(run.outputs);
+  }
+  const assigned = worklist(session).filter((w) => w.visit.owner);
+  const root = session.runs[session.id];
+  replay(root);
+  for (const { run, visit } of assigned) {
+    if (visit.superseded || run.superseded)
+      (session.displaced ??= []).push({ run: run.id, visit: visit.id });
+  }
+  if (root.outputs) session.finished = now();
+  session.definitions = defs;
+}
+
+function openVisit(flow: Workflow, run: Run, step: Step): Visit {
+  const env = context(run);
+  let inputs: Fields;
+  if (step.fork) {
+    inputs = Object.fromEntries(
+      Object.entries(step.fork).map(([name, branch]) => [
+        name,
+        bind(branch.bindings, env),
+      ]),
+    );
+  } else if (step.each) {
+    const items = resolveValue(step.each, env);
+    requireThat(Array.isArray(items), step.each + " must resolve to a list.");
+    inputs = {
+      items: items.map((item) => bind(step.bindings ?? {}, { ...env, item })),
+    };
+  } else {
+    inputs = step.bindings
+      ? bind(step.bindings, env)
+      : step.call
+        ? {}
+        : run.inputs;
+  }
+  const visit = {
+    id: randomUUID(),
+    step: step.id,
+    title: step.title,
+    revision: flow.revision,
+    signature: signature(step),
+    inputs,
+    instructions: step.instructions,
+    previous: env.last,
+    started: now(),
+    children: [],
+  };
+  run.visits.push(visit);
+  return visit;
+}
+
+function advanceCall(
+  session: Session,
+  flow: Workflow,
+  run: Run,
+  step: Step,
+  visit: Visit,
+) {
+  const branches = step.fork ? Object.keys(step.fork).sort() : [];
+  const children = visit.children.map((id) => session.runs[id]);
+  if (children.length < childCount(step, visit)) {
+    const index = children.length;
+    const name = branches[index];
+    const file = step.fork ? step.fork[name].call : step.call!;
+    const inputs = step.fork
+      ? (visit.inputs[name] as Fields)
+      : step.each
+        ? (visit.inputs.items as Fields[])[index]
+        : visit.inputs;
+    const child = newRun(session.definitions[file], inputs, run.id);
+    visit.children.push(child.id);
+    session.runs[child.id] = child;
+    return;
+  }
+  const output = step.fork
+    ? Object.fromEntries(
+        branches.map((name, i) => [name, children[i].outputs!]),
+      )
+    : step.each
+      ? { items: children.map((r) => r.outputs!) }
+      : children[0].outputs!;
+  const outcome = step.select ? output[step.select] : step.outcomes[0];
+  requireThat(
+    typeof outcome === "string",
+    "Child output " + step.select + " must name an outcome.",
+  );
+  finishVisit(flow, step, visit, outcome, output);
+}
+
+export const advance = (session: Session) =>
+  Effect.gen(function* () {
+    const checks = yield* Checks;
+    if (session.displaced?.length) return;
+    delete session.blocked;
+    // A cycle consisting entirely of checks still yields control to the caller.
+    const failed = new Set<string>();
+    const deadline = Date.now() + 10000;
+    for (
+      let n = 0;
+      n < 128 && Date.now() < deadline && !session.finished;
+      n++
+    ) {
+      const action = frontier(session).find(
+        (c) => !manual(c) && !(c.visit && failed.has(c.visit.id)),
+      );
+      if (!action) return;
+      const { run, flow, step } = action;
+      try {
+        if (!step) {
+          run.outputs = bind(flow.outputs, context(run));
+          if (!run.parent) session.finished = now();
+          continue;
+        }
+        const visit = action.visit ?? openVisit(flow, run, step);
+        if (isCall(step)) {
+          advanceCall(session, flow, run, step, visit);
+          continue;
+        }
+        if (!step.check) continue;
+        const checked = yield* Effect.either(
+          checks.execute(
+            step.check,
+            visit.inputs,
+            step.namedCheck ? step.outcomes : undefined,
+          ),
+        );
+        if (checked._tag === "Left") {
+          (visit.checkErrors ??= []).push({
+            at: now(),
+            message: checked.left.message,
+          });
+          session.blocked = checked.left.message;
+          failed.add(visit.id);
+          continue;
+        }
+        finishVisit(
+          flow,
+          step,
+          visit,
+          checked.right.outcome,
+          checked.right.result,
+        );
+      } catch (e) {
+        return yield* Effect.fail(
+          e instanceof Problem ? e : new Problem("ADVANCE", String(e)),
+        );
+      }
+    }
+    if (!session.finished)
+      session.blocked =
+        "Automatic advance yielded at its work limit. Use next to continue.";
+  });
+
+// Waiting is reported by the actor performing the work. Observation never
+// guesses whether an agent is running or whether a human has responded.
+export function waitFor(session: Session, token: string, reason: string) {
+  const work = worklist(session).find((w) => w.visit.id === token);
+  const { visit, run } = work ?? {};
+  if (!run || !visit || visit.id !== token || visit.ended || session.finished)
+    throw new Problem("STALE_VISIT", "Read the current visit with next.");
+  const step = session.definitions[run.file].steps.find(
+    (s) => s.id === visit.step,
+  )!;
+  requireThat(
+    !step.call && !step.check,
+    "Only an agent step can report a wait.",
+  );
+  requireThat(
+    reason.trim(),
+    "Provide --reason explaining what the visit is waiting for.",
+  );
+  const waits = (visit.waits ??= []);
+  const previous = waits.at(-1);
+  if (previous?.reason === reason && !previous.until) return;
+  const since = now();
+  if (previous && !previous.until) previous.until = since;
+  waits.push({ since, reason });
+}
+
+export function report(
+  session: Session,
+  token: string,
+  outcome: string | undefined,
+  result: Json,
+) {
+  const { run, visit } =
+    worklist(session).find((w) => w.visit.id === token) ?? {};
+  if (!run || !visit || visit.id !== token || visit.ended || session.finished) {
+    const prior = Object.values(session.runs)
+      .filter((r) => !r.superseded)
+      .flatMap(live)
+      .find((v) => v.id === token);
+    if (
+      prior?.ended &&
+      (outcome === undefined || prior.outcome === outcome) &&
+      same(prior.result, result)
+    )
+      return false;
+    throw new Problem(
+      "STALE_VISIT",
+      "This visit is no longer current. Read the current instructions with next.",
+    );
+  }
+  const flow = session.definitions[run.file];
+  const step = flow.steps.find((s) => s.id === visit.step)!;
+  requireThat(!step.call && !step.check, "This visit is advanced by the CLI.");
+  const selected =
+    outcome ?? (step.outcomes.length === 1 ? step.outcomes[0] : undefined);
+  requireThat(
+    selected,
+    "Supply --outcome with one of: " + step.outcomes.join(", "),
+  );
+  finishVisit(flow, step, visit, selected, result);
+  return true;
+}
+
+export function view(s: Session, id = s.id, target?: string) {
+  const inspected = s.runs[id];
+  const base = { run: id, root: s.id, workflow: inspected.file };
+  if (s.displaced?.length && !s.finished) {
+    const held = s.displaced.map((ref) => {
+      const v = s.runs[ref.run].visits.find((v) => v.id === ref.visit)!;
+      return {
+        ...ref,
+        step: v.step,
+        owner: v.owner?.label,
+        ownership: v.owner?.epoch,
+      };
+    });
+    return {
+      ...base,
+      status: "handoff-required",
+      reason:
+        "The edit replaced assigned work. Its previous owner must acknowledge the change, or explicitly take over after that worker stops.",
+      held,
+    };
+  }
+  if (inspected.superseded) return { ...base, status: "superseded" };
+  if (inspected.outputs)
+    return { ...base, status: "finished", outputs: inspected.outputs };
+  if (s.cancelled) return { ...base, status: "cancelled" };
+  const work = worklist(s, id);
+  const chosen =
+    work.find((w) => w.visit.id === target) ??
+    work.find((w) => !w.visit.owner) ??
+    work[0] ??
+    cursor(s, inspected);
+  const { run, visit } = chosen;
+  const flow = s.definitions[run.file];
+  const step = flow.steps.find((x) => x.id === visit?.step);
+  const ready = step && visit && !visit.ended && !step.check && !isCall(step);
+  const common = { ...base, activeRun: run.id, activeWorkflow: run.file };
+  if (!ready && s.blocked)
+    return {
+      ...common,
+      status: "waiting",
+      reason: s.blocked,
+      command: ["next", s.id],
+    };
+  if (!ready) return { ...common, status: "waiting", command: ["next", s.id] };
+  const wait = visit.waits?.at(-1);
+  return {
+    ...common,
+    available: work
+      .filter((w) => !w.visit.owner)
+      .map((w) => ({ visit: w.visit.id, run: w.run.id, step: w.step.id })),
+    owner: visit.owner?.label,
+    ownership: visit.owner?.epoch,
+    held: work
+      .filter((w) => w.visit.owner)
+      .map((w) => ({
+        visit: w.visit.id,
+        run: w.run.id,
+        step: w.step.id,
+        owner: w.visit.owner!.label,
+        ownership: w.visit.owner!.epoch,
+      })),
+    transfers: visit.transfers,
+    status: wait && !wait.until ? "waiting" : "ready",
+    reason: wait?.until ? undefined : wait?.reason,
+    step: step.id,
+    title: step.title,
+    visit: visit.id,
+    instructions: step.instructions,
+    inputs: visit.inputs,
+    previous: visit.previous,
+    outcomes: step.outcomes,
+    revision: flow.revision,
+    command: ["resume", s.id],
+  };
+}
+
+export function history(s: Session, id: string) {
+  const run = s.runs[id];
+  requireThat(run, "Unknown run: " + id);
+  return {
+    run: run.id,
+    workflow: run.file,
+    parent: run.parent,
+    inputs: run.inputs,
+    outputs: run.outputs,
+    superseded: run.superseded ?? false,
+    visits: run.visits.map(
+      ({ signature: _, owner, continuation: __, ...v }) => ({
+        ...v,
+        owner: owner?.label,
+      }),
+    ),
+  };
+}

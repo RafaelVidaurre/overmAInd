@@ -1,0 +1,199 @@
+import { Context, Effect, Exit, Layer } from "effect";
+import { spawnSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import {
+  digest,
+  fields,
+  Problem,
+  type Json,
+  type Fields,
+  type Session,
+} from "./model.js";
+
+export function attempt<A>(task: () => A) {
+  return Effect.try({
+    try: task,
+    catch: (e) =>
+      e instanceof Problem
+        ? e
+        : new Problem("ERROR", e instanceof Error ? e.message : String(e)),
+  });
+}
+
+export class Checks extends Context.Tag("overmaind/Checks")<
+  Checks,
+  {
+    execute: (
+      argv: string[],
+      inputs: Fields,
+      namedOutcomes?: string[],
+    ) => Effect.Effect<{ outcome: string; result: Json }, Problem>;
+  }
+>() {}
+
+export const projectChecks = (root: string) =>
+  Layer.succeed(
+    Checks,
+    Checks.of({
+      execute: (argv, inputs, namedOutcomes) =>
+        attempt(() => {
+          const proc = spawnSync(argv[0], argv.slice(1), {
+            cwd: root,
+            input: JSON.stringify(inputs),
+            encoding: "utf8",
+            timeout: 10000,
+            killSignal: "SIGKILL",
+            maxBuffer: 256 * 1024,
+            shell: false,
+          });
+          if (
+            proc.error ||
+            (proc.status !== 0 && (namedOutcomes || proc.status !== 1))
+          ) {
+            throw new Problem(
+              "CHECK_FAILED",
+              proc.error?.message ??
+                argv[0] +
+                  " stopped with " +
+                  (proc.signal ?? proc.status) +
+                  ": " +
+                  proc.stderr.trim(),
+            );
+          }
+          if (namedOutcomes) {
+            const report: unknown = JSON.parse(proc.stdout);
+            if (
+              !fields(report) ||
+              typeof report.outcome !== "string" ||
+              !namedOutcomes.includes(report.outcome)
+            )
+              throw new Problem(
+                "CHECK_FAILED",
+                "Check must report a JSON outcome from: " +
+                  namedOutcomes.join(", "),
+              );
+            return { outcome: report.outcome, result: report.result ?? null };
+          }
+          return {
+            outcome: proc.status === 0 ? "pass" : "fail",
+            result: {
+              exit: proc.status,
+              stdout: proc.stdout.trimEnd(),
+              stderr: proc.stderr.trimEnd(),
+            },
+          };
+        }),
+    }),
+  );
+
+class Repository {
+  constructor(readonly db: DatabaseSync) {}
+
+  transaction<A, E, R>(effect: Effect.Effect<A, E, R>) {
+    return Effect.acquireUseRelease(
+      attempt(() => this.db.exec("BEGIN IMMEDIATE")),
+      () => effect,
+      (_, exit) =>
+        Effect.sync(() =>
+          this.db.exec(Exit.isSuccess(exit) ? "COMMIT" : "ROLLBACK"),
+        ),
+    );
+  }
+
+  get(id: string): Session {
+    const row = this.db
+      .prepare(
+        "SELECT body FROM sessions JOIN run_ids ON sessions.id = run_ids.root WHERE run_ids.id = ?",
+      )
+      .get(id);
+    if (!row)
+      throw new Problem("NOT_FOUND", "Unknown run in this project: " + id);
+    return JSON.parse(row.body as string);
+  }
+
+  save(s: Session) {
+    s.updated = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO sessions(id,workflow,updated,finished,body) VALUES(?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET updated=excluded.updated, finished=excluded.finished, body=excluded.body`,
+      )
+      .run(
+        s.id,
+        s.runs[s.id].file,
+        s.updated,
+        s.finished ?? null,
+        JSON.stringify(s),
+      );
+    const index = this.db.prepare(
+      "INSERT OR IGNORE INTO run_ids(id,root) VALUES(?,?)",
+    );
+    for (const id of Object.keys(s.runs)) index.run(id, s.id);
+  }
+
+  list() {
+    return this.db
+      .prepare(
+        "SELECT id,workflow,updated,finished FROM sessions ORDER BY updated DESC",
+      )
+      .all();
+  }
+
+  prune(before: string, apply: boolean) {
+    const runs = this.db
+      .prepare("SELECT id FROM sessions WHERE finished < ? ORDER BY finished")
+      .all(before)
+      .map((r) => r.id);
+    if (apply)
+      this.db.prepare("DELETE FROM sessions WHERE finished < ?").run(before);
+    return { before, applied: apply, runs };
+  }
+}
+
+export class Store extends Context.Tag("overmaind/Store")<
+  Store,
+  Repository
+>() {}
+
+// The project's private run database lives outside the project tree. Readers
+// such as the viewer resolve the same location without creating it.
+export function stateDirectory(project: string) {
+  const base =
+    process.env.OVERMAIND_STATE_DIR ||
+    join(
+      process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
+      "overmaind",
+    );
+  return join(base, digest(project));
+}
+
+export const stateDatabase = (project: string) =>
+  join(stateDirectory(project), "runs.sqlite");
+
+export const localStore = (project: string) =>
+  Layer.scoped(
+    Store,
+    Effect.acquireRelease(
+      attempt(() => {
+        const dir = stateDirectory(project);
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const db = new DatabaseSync(stateDatabase(project));
+        try {
+          db.exec(`PRAGMA busy_timeout=15000;
+      PRAGMA foreign_keys=ON;
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,workflow TEXT NOT NULL,updated TEXT NOT NULL,finished TEXT,body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS run_ids(id TEXT PRIMARY KEY,root TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE);
+      CREATE INDEX IF NOT EXISTS by_root ON run_ids(root);`);
+          return new Repository(db);
+        } catch (e) {
+          db.close();
+          throw e;
+        }
+      }),
+      (repo) => Effect.sync(() => repo.db.close()),
+    ),
+  );

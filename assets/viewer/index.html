@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
+<meta name="referrer" content="no-referrer">
+<title>overmAInd · runs</title>
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/app.css">
+<script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+<div id="app" class="app" data-view="list">
+  <header class="topbar">
+    <button class="icon-button back" id="back" type="button" aria-label="All runs">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <a class="brand" href="#/" aria-label="All runs">
+      <img src="/assets/icon.svg" alt="" width="22" height="22">
+      <span class="wordmark">overm<b>AI</b>nd</span>
+    </a>
+    <span id="project" class="project"></span>
+    <span id="live" class="live" data-state="connecting" role="status" aria-live="polite"><i aria-hidden="true"></i><span>Connecting</span></span>
+  </header>
+  <aside id="list-pane" class="list-pane" aria-label="Runs">
+    <div class="list-head">
+      <h1>Runs</h1>
+      <div class="segmented" id="filters" role="group" aria-label="Filter runs">
+        <button type="button" data-filter="live" aria-pressed="true">Live</button>
+        <button type="button" data-filter="all" aria-pressed="false">All</button>
+      </div>
+    </div>
+    <ul id="runs" class="runs"></ul>
+  </aside>
+  <main id="detail" class="detail" aria-live="off"></main>
+</div>
+<noscript><p class="noscript">The run viewer needs JavaScript.</p></noscript>
+</body>
+</html>

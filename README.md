@@ -1,0 +1,179 @@
+# overmAInd
+
+overmAInd is a local CLI for following workflows written in Markdown. An agent in an existing session asks for work, reads a step, performs it, and submits its result. The CLI remembers the run, follows the author’s routes, and returns the next instructions. A human can use the same commands.
+
+## Install for your agent
+
+With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install from the public repository:
+
+```sh
+npx skills add RafaelVidaurre/overmAInd
+```
+
+Select `overmaind-author`, `overmaind-run`, or both, and choose your agent. Then ask **“Use overmaind-author to create a draft workflow”** or **“Use overmaind-run to follow the draft workflow.”** Each skill includes the built CLI. The first invocation can fetch runtime dependencies into npm's cache. Workflows and run state belong to the project where the agent runs the command.
+
+You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.1.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
+
+### Standalone terminal command
+
+To put `overmaind` on your shell's PATH, install from GitHub with npm:
+
+```sh
+npm install --global github:RafaelVidaurre/overmAInd
+overmaind --help
+```
+
+## Use it in your project
+
+With the skills installed, ask your agent to create or follow a workflow in the current repository. The shell examples below use the standalone command. To create your first workflow manually, run:
+
+```sh
+overmaind init
+overmaind new draft
+```
+
+Edit `.overmaind/workflows/draft.md`. A complete first workflow can be this small:
+
+```markdown
+# Draft an invitation
+
+Use this to draft a short invitation for the team.
+
+## Write
+
+Write a two-sentence invitation to Friday's demo at noon.
+
+## Proofread
+
+Read the previous result. Return the final invitation with the date and time intact.
+```
+
+Commit the Markdown so teammates can discover the same workflow. In an existing agent conversation opened in the project, ask **“Use overmaind-run to follow the draft workflow.”**
+
+To drive the workflow yourself:
+
+```sh
+overmaind validate draft
+overmaind start draft
+```
+
+Each reply gives you the next instructions and a completion command. Add `--result '{"draft":"Join us for the team demo on Friday at noon. Bring your questions."}'` to the first completion command so Proofread receives the text. Open `overmaind viewer` in a second terminal in the project to watch the run. The [revision example](docs/examples/revise-a-draft.md) adds an evaluation and a loop.
+
+## Author a workflow
+
+```sh
+overmaind init
+overmaind new release
+overmaind list
+overmaind show release
+overmaind validate
+```
+
+Edit `.overmaind/workflows/release.md`. Its first heading is the title, its introduction describes when to use it, and each second-level heading starts a step. Ordinary paragraphs, lists, and code blocks become the agent’s instructions. A fenced block with the language `flow` holds YAML settings. A minimal workflow needs only a title, one step heading, and its instructions.
+
+Steps run top to bottom. To branch, attach a Markdown table with the columns `Outcome` and `Next step`. The table belongs to the workflow. A target can be any step in that file, including an earlier one, or `#end` to finish. Falling through the last step also finishes. IDs default to lowercase heading words joined with hyphens. Set `id` in a step’s flow block to keep its identity across title edits.
+
+### Inputs, results, and outputs
+
+In the introduction’s flow block, `inputs` lists the required names and `outputs` maps the public return fields to values. Data passed at the CLI is JSON. For long input or result data, pass `@filename` or `-` for stdin.
+
+```flow
+inputs: [brief]
+outputs:
+  document: $steps.write.document
+```
+
+Each visit receives the workflow inputs by default and can see the previous result. A step’s `with` mapping chooses its own inputs. Expressions are whole values and support dotted property names and array indices.
+
+| Expression | Value |
+| --- | --- |
+| `$input.brief` | Explicit input supplied to this run |
+| `$last` | Previous completed visit’s result, initially null |
+| `$steps.write.document` | Field from the latest completed visit to Write on the active path |
+| `$item` | Current list item while binding a per-item call |
+| `$$5` | Literal string `$5` |
+
+A reported outcome chooses a route. The JSON result carries the work or evidence. An inline routing table declares its outcome labels. A reusable Markdown step can declare `outcomes` in its own flow block, with a `#` title and instructions beneath it. A workflow step references that file with `use` and supplies its own routing table. Validation checks that it maps every declared outcome exactly once. [Reusable step](.overmaind/steps/editorial/evaluate.md) · [Workflow using it](.overmaind/workflows/editorial/draft.md)
+
+### Calling a workflow
+
+Place a call in a step’s flow block. Paths for `call` and `use` are relative to the containing file. The child receives the explicit inputs in `with`; its public outputs become the calling step’s result. For a single call, the optional `select` field names a returned output whose value selects a route in the caller.
+
+```flow
+call: ./draft.md
+each: $input.briefs
+with:
+  brief: $item
+```
+
+With `each`, the CLI starts one child run per item. The default width is one. Add `parallel: 3` to allow up to three unfinished children at once. The parent resumes when all children finish and receives `{"items":[...]}` in input order. An empty list returns an empty result list. Every child has its own ID for status and history. Commands that advance the tree use the root run ID. Branches may revisit earlier steps inside a workflow. Cyclic workflow imports fail validation. [Batch example](.overmaind/workflows/editorial/batch.md)
+
+To run different workflows together, define a named fork. Each branch accepts the same explicit input mapping as a single call. The parent joins their public outputs into an object keyed by branch name. Another agent can resume the same root to take a free branch. [Executable fork and loop](docs/examples/live/project-checks.md)
+
+```flow
+fork:
+  definitions: {call: ./definitions.md}
+  viewer:
+    call: ./viewer.md
+    with: {url: $input.url}
+```
+
+### Mechanical conditions
+
+An ordinary step that contains a shell example is work for the agent. To have the CLI run a mechanical condition, declare `check` as an executable and argument list. A check runs in the project directory with its bound inputs as JSON on stdin. Exit 0 reports `pass` and exit 1 reports `fail`. Map both outcomes in the routing table. Other exit codes, launch errors, or timeouts leave a visible wait that `next` can retry.
+
+```flow
+check: [node, scripts/check-output.mjs]
+with:
+  artifact: $last.path
+```
+
+For a check with named outcomes, also declare `outcomes`, exit 0, and print one JSON object such as `{"outcome":"revise","result":{"reason":"missing dimensions"}}`. Checks are project-authored programs executed with the current user’s permissions. Use repeatable observations as checks: an interruption can cause a check to run again. A check has a ten-second timeout. An advance through a mechanical loop yields after ten seconds or 128 transitions and returns a continuation command.
+
+## Operate a run
+
+| Command | What it gives the caller |
+| --- | --- |
+| `start WORKFLOW --input JSON` | New run and first work after automatic routing |
+| `done RUN VISIT --claim KEY --outcome NAME --result JSON` | Next work, wait reason, or finished outputs |
+| `wait RUN VISIT --claim KEY --reason TEXT` | Recorded wait for a human, external result, or other dependency. Complete the same visit when ready. |
+| `status RUN` | Last recorded state without executing checks |
+| `resume RUN [--agent LABEL]` | Apply valid edits, advance checks and acquire an available visit. `next` is an alias. |
+| `release RUN VISIT --claim KEY --note TEXT` | Give up the visit, leaving context for a successor |
+| `history RUN` | Ordered visits with inputs, instructions, results, selected routes, waits, and child run IDs |
+| `runs` | Local root runs for this project |
+| `cancel RUN` | A closed run with its history retained |
+| `prune --before YYYY-MM-DD` | Preview of finished or cancelled runs older than the UTC date. Add `--apply` to remove those run trees. |
+
+Run commands accept a discovery name such as `editorial/draft` or a project-relative Markdown path. `--project DIR` selects the project explicitly. Otherwise the CLI searches upward for the nearest project marker (`.overmaind` or `.git`) and uses the current directory if neither exists.
+
+Live edits take effect on the next advance. The CLI compares the work already visited with the new definition, preserves unaffected results and rejects a superseded visit ID. Call `next` for current instructions after a stale completion. Repeating an identical successful submission is safe. Superseded visits remain inspectable. If a definition is invalid, the command reports the error and the saved run remains available through `status`.
+
+Runs live in a project-specific SQLite database under `$XDG_STATE_HOME/overmaind`, defaulting to `~/.local/state/overmaind`. Set `OVERMAIND_STATE_DIR` to choose another local state directory. A transaction covers the root and all its children. Cleanup affects run records and leaves workflow sources and produced files in place.
+
+## Handoff and recovery
+
+A **visit ID** identifies work in history. Its **claim** lets one worker report that work. Use the command arguments returned in the JSON reply. Inspection through `status`, `history`, and the viewer is read-only. Competing resumes either receive distinct visits permitted by a fork or get `busy`.
+
+To hand off, release the visit with a short note describing completed work and artifact locations. A fresh agent calls `resume RUN` on the same machine in the same project. With a custom state directory, pass its location as well. If a process disappears holding a visit, confirm it stopped, inspect `status RUN`, then use `resume RUN --takeover OWNERSHIP --note TEXT`. The previous capability is immediately fenced. An edit that displaces assigned work also requires acknowledgment or takeover. Repeating external side effects is the worker's responsibility; consult the handoff and history first.
+
+Each visit carries its own claim, including a second visit to the same step after a loop. A repeated successful submission recovers its continuation if that grant is still current. Claims have no clock-based expiry.
+
+## Live viewer
+
+Run `overmaind viewer` and open the printed local URL. Leave the viewer running while using the CLI in other sessions. It follows changes to this project's local database and displays workflows, routes, loop visits, waits and child runs. The viewer works on a narrow screen. See `overmaind viewer --help` for binding and reverse-proxy options.
+
+## Agent skills
+
+Use `overmaind skills run` for resumable execution and handoffs, or `overmaind skills author` for creating workflows. The package ships both as standard [agent skills](skills/). Agents in this checkout can discover them in their project skills directory.
+
+## Development
+
+Run `npm run package:skills` after changing the CLI or skill instructions and before distributing the repository. This refreshes both installable skill directories and creates the CLI and skills archives in `release/`.
+
+```sh
+npm ci
+npm test
+```
+
+The TypeScript code uses Effect for command execution, errors, service dependencies, and resource lifetimes. The test suite drives the built CLI across separate processes using temporary projects and local databases. [Product scope](docs/scope.md) · [Glossary](GLOSSARY.md)

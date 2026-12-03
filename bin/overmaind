@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// The viewer is an opt-in, read-only companion command with its own entry.
+const valued = new Set(["--project", "--input", "--reason", "--outcome", "--result", "--before", "--port", "--host", "--allow-host", "--claim", "--visit", "--agent", "--takeover", "--note"]);
+const args = process.argv.slice(2);
+let command;
+for (let i = 0; i < args.length; i++) {
+  if (valued.has(args[i])) i++;
+  else if (args[i] === "--") { command = args[i + 1]; break; }
+  else if (!args[i].startsWith("-")) { command = args[i]; break; }
+}
+await import(command === "viewer" ? "../dist/viewer/cli.js" : "../dist/cli.js");
