@@ -16,10 +16,10 @@ You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.1.
 
 ### Standalone terminal command
 
-To put `overmaind` on your shell's PATH, install from GitHub with npm:
+To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global github:RafaelVidaurre/overmAInd
+npm install --global https://raw.githubusercontent.com/RafaelVidaurre/overmAInd/main/skills/overmaind-run/assets/overmaind.tgz
 overmaind --help
 ```
 
