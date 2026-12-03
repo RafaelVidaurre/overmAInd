@@ -6,6 +6,7 @@ import {
 } from "node:http";
 import { isIP } from "node:net";
 import { basename } from "node:path";
+import { Problem } from "../model.js";
 import { RunReader } from "./reader.js";
 
 const ASSETS = new URL("../../assets/viewer/", import.meta.url);
@@ -165,7 +166,9 @@ export function startViewer(options: ViewerOptions) {
         return;
       }
       return json(res, 404, { error: "NOT_FOUND" });
-    } catch {
+    } catch (error) {
+      if (error instanceof Problem && error.code === "UNSUPPORTED_STORAGE_FORMAT")
+        return json(res, 409, {error: error.code, message: error.message});
       // Internal details such as paths and SQL errors stay on this machine.
       return json(res, 500, {
         error: "UNAVAILABLE",

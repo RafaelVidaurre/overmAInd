@@ -112,6 +112,7 @@ function route() {
 async function getJSON(path) {
   const res = await fetch(path, { cache: "no-store", headers: { Accept: "application/json" } });
   if (res.status === 404) return { missing: true };
+  if (res.status === 409) throw new Error("Update viewer");
   if (!res.ok) throw new Error("HTTP " + res.status);
   return { value: await res.json() };
 }
@@ -138,7 +139,7 @@ async function refresh() {
       } else state.session = null;
       render();
     } catch (e) {
-      setLive("offline", "Offline");
+      setLive("offline", e.message === "Update viewer" ? "Update viewer" : "Offline");
     } finally {
       inflight = null;
       if (again) {

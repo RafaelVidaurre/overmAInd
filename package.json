@@ -1,6 +1,6 @@
 {
   "name": "overmaind",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Follow composable Markdown workflows from the terminal.",
   "type": "module",
   "bin": {
@@ -17,7 +17,8 @@
     "GLOSSARY.md",
     "docs/scope.md",
     "docs/adr",
-    "skills"
+    "skills",
+    "docs/releasing.md"
   ],
   "engines": {
     "node": ">=24.0.0"
@@ -26,7 +27,9 @@
     "build": "tsc",
     "prepare": "npm run build",
     "test": "npm run build && node --test test/*.test.mjs",
-    "package:skills": "npm run build && node scripts/package-skills.mjs"
+    "package:skills": "npm run build && node scripts/package-skills.mjs",
+    "test:upgrade": "node scripts/test-upgrade.mjs",
+    "prepackage:skills": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.4",

@@ -1,6 +1,11 @@
+import {
+  checkStorageFormat,
+  migrateStorage,
+  readStorage,
+} from "./storage-format.js";
 import { Context, Effect, Exit, Layer } from "effect";
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -92,10 +97,18 @@ export const projectChecks = (root: string) =>
 class Repository {
   constructor(readonly db: DatabaseSync) {}
 
+  inspect<T>(read: () => T) {
+    return readStorage(this.db, read);
+  }
+
   transaction<A, E, R>(effect: Effect.Effect<A, E, R>) {
     return Effect.acquireUseRelease(
       attempt(() => this.db.exec("BEGIN IMMEDIATE")),
-      () => effect,
+      () =>
+        Effect.zipRight(
+          attempt(() => migrateStorage(this.db)),
+          effect,
+        ),
       (_, exit) =>
         Effect.sync(() =>
           this.db.exec(Exit.isSuccess(exit) ? "COMMIT" : "ROLLBACK"),
@@ -173,21 +186,24 @@ export function stateDirectory(project: string) {
 export const stateDatabase = (project: string) =>
   join(stateDirectory(project), "runs.sqlite");
 
-export const localStore = (project: string) =>
+export const localStore = (project: string, readOnly: boolean) =>
   Layer.scoped(
     Store,
     Effect.acquireRelease(
       attempt(() => {
-        const dir = stateDirectory(project);
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const db = new DatabaseSync(stateDatabase(project));
+        const path = stateDatabase(project);
+        const empty = readOnly && !existsSync(path);
+        if (!readOnly)
+          mkdirSync(stateDirectory(project), { recursive: true, mode: 0o700 });
+        const db = new DatabaseSync(empty ? ":memory:" : path, {
+          readOnly: readOnly && !empty,
+        });
         try {
-          db.exec(`PRAGMA busy_timeout=15000;
-      PRAGMA foreign_keys=ON;
-      PRAGMA journal_mode=WAL;
-      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,workflow TEXT NOT NULL,updated TEXT NOT NULL,finished TEXT,body TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS run_ids(id TEXT PRIMARY KEY,root TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE);
-      CREATE INDEX IF NOT EXISTS by_root ON run_ids(root);`);
+          db.exec("PRAGMA busy_timeout=15000; PRAGMA foreign_keys=ON;");
+          if (!readOnly) {
+            checkStorageFormat(db);
+            db.exec("PRAGMA journal_mode=WAL");
+          }
           return new Repository(db);
         } catch (e) {
           db.close();

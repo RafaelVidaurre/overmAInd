@@ -35,6 +35,7 @@ import { attempt, localStore, projectChecks, Store } from "./services.js";
 
 const help = `overmAInd · follow a Markdown workflow
 
+  --version                        Print the installed CLI version
   init                             Create the project's workflow directory
   new NAME                         Scaffold a workflow in that directory
   list                             Discover workflows and their purpose
@@ -112,6 +113,7 @@ function main() {
     options: {
       project: { type: "string" },
       json: { type: "boolean" },
+      version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
       input: { type: "string" },
       agent: { type: "string" },
@@ -126,6 +128,13 @@ function main() {
       apply: { type: "boolean" },
     },
   });
+  if (values.version && !cmd) {
+    const { version } = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    console.log(values.json ? JSON.stringify({ version }) : version);
+    return;
+  }
   if (!cmd || cmd === "help" || values.help) {
     console.log(help);
     return;
@@ -237,28 +246,49 @@ function main() {
     }
   };
 
+  const inspection =
+    cmd === "runs" ||
+    cmd === "history" ||
+    cmd === "status" ||
+    (cmd === "prune" && !values.apply);
   const operations = Effect.gen(function* () {
     const db = yield* Store;
-    if (cmd === "runs") return yield* attempt(() => db.list());
+    if (cmd === "runs")
+      return yield* attempt(() => db.inspect(() => db.list()) ?? []);
     if (cmd === "history" || cmd === "status") {
-      const session = yield* attempt(() => db.get(args[0]));
+      const session = yield* attempt(() => db.inspect(() => db.get(args[0])));
+      if (!session)
+        return yield* Effect.fail(
+          new Problem("NOT_FOUND", "Unknown run in this project: " + args[0]),
+        );
       if (cmd === "history")
         return yield* attempt(() => history(session, args[0]));
       return view(session, args[0]);
     }
+    if (cmd === "prune") {
+      const before = yield* attempt(() => {
+        const value = values.before ?? "";
+        requireThat(
+          value &&
+            /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+            new Date(value).toISOString().slice(0, 10) === value,
+          "Supply --before YYYY-MM-DD (UTC).",
+        );
+        return value;
+      });
+      if (values.apply)
+        return yield* db.transaction(attempt(() => db.prune(before, true)));
+      return yield* attempt(
+        () =>
+          db.inspect(() => db.prune(before, false)) ?? {
+            before,
+            applied: false,
+            runs: [],
+          },
+      );
+    }
     return yield* db.transaction(
       Effect.gen(function* () {
-        if (cmd === "prune")
-          return yield* attempt(() => {
-            const before = values.before;
-            requireThat(
-              before &&
-                /^\d{4}-\d{2}-\d{2}$/.test(before) &&
-                new Date(before).toISOString().slice(0, 10) === before,
-              "Supply --before YYYY-MM-DD (UTC).",
-            );
-            return db.prune(before, Boolean(values.apply));
-          });
         if (cmd === "start") {
           const session = yield* attempt(() => {
             const inputs = json(values.input, {});
@@ -365,7 +395,9 @@ function main() {
   ].includes(cmd)
     ? attempt(definitions)
     : operations.pipe(
-        Effect.provide(Layer.merge(localStore(root), projectChecks(root))),
+        Effect.provide(
+          Layer.merge(localStore(root, inspection), projectChecks(root)),
+        ),
       );
   return Effect.runPromise(Effect.either(program)).then((result) => {
     if (Either.isLeft(result)) throw result.left;

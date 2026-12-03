@@ -4,24 +4,32 @@ overmAInd is a local CLI for following workflows written in Markdown. An agent i
 
 ## Install for your agent
 
-With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install from the public repository:
+With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install the current release:
 
 ```sh
-npx skills add RafaelVidaurre/overmAInd
+npx skills add RafaelVidaurre/overmAInd@v0.2.0
 ```
 
 Select `overmaind-author`, `overmaind-run`, or both, and choose your agent. Then ask **“Use overmaind-author to create a draft workflow”** or **“Use overmaind-run to follow the draft workflow.”** Each skill includes the built CLI. The first invocation can fetch runtime dependencies into npm's cache. Workflows and run state belong to the project where the agent runs the command.
 
-You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.1.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
+You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.2.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
 
 ### Standalone terminal command
 
 To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global https://raw.githubusercontent.com/RafaelVidaurre/overmAInd/main/skills/overmaind-run/assets/overmaind.tgz
-overmaind --help
+npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.2.0/overmaind-0.2.0.tgz
+overmaind --version
 ```
+
+## Updating
+
+Choose a tag from the [release notes](https://github.com/RafaelVidaurre/overmAInd/releases). Run the tagged `npx skills add` command again in the same project and select the skills you use. Commit the updated `skills-lock.json` and skill files according to your project's conventions. Teams following the development branch can use `npx skills check` and `npx skills update -p --source RafaelVidaurre/overmAInd`. For a standalone install, repeat the npm install command with the desired release archive.
+
+Each installed skill runs a release-specific CLI archive so npm caches different releases separately. Use its documented command prefix with `--version` to see the active runtime. `overmaind --version` reports the standalone executable on your PATH. Restart a running viewer after updating it.
+
+Workflow Markdown, local run history, and visit claims survive the 0.1.0 → 0.2.0 upgrade. The first successful state-changing operation adopts storage format 1 in the same SQLite transaction as the operation. Read-only inspection leaves the format intact. Starting with 0.2.0, incompatible storage produces an explicit error. The original 0.1.0 executable predates that guard. Before a future storage-breaking upgrade, stop older writers and follow that release’s backup and rollback instructions.
 
 ## Use it in your project
 
@@ -169,7 +177,7 @@ Use `overmaind skills run` for resumable execution and handoffs, or `overmaind s
 
 ## Development
 
-Run `npm run package:skills` after changing the CLI or skill instructions and before distributing the repository. This refreshes both installable skill directories and creates the CLI and skills archives in `release/`.
+Run `npm run package:skills` after changing the CLI or skill instructions. It refreshes both skill directories and writes the CLI, skill collection, and checksums to `release/`. The [release procedure](docs/releasing.md) includes the cross-version test.
 
 ```sh
 npm ci
