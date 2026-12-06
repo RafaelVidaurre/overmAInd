@@ -1,6 +1,6 @@
 import { collectPublications, publicationRef } from "./publications.js";
 import { storage } from "./storage-format.js";
-import { Context, Effect, Exit, Layer } from "effect";
+import { Context, Effect, Exit, Layer, Schedule } from "effect";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -16,14 +16,13 @@ import {
   type Session,
 } from "./model.js";
 
+const asProblem = (error: unknown) =>
+  error instanceof Problem
+    ? error
+    : new Problem("ERROR", error instanceof Error ? error.message : String(error));
+
 export function attempt<A>(task: () => A) {
-  return Effect.try({
-    try: task,
-    catch: (e) =>
-      e instanceof Problem
-        ? e
-        : new Problem("ERROR", e instanceof Error ? e.message : String(e)),
-  });
+  return Effect.try({ try: task, catch: asProblem });
 }
 
 export class Checks extends Context.Tag("overmaind/Checks")<
@@ -205,18 +204,29 @@ export const localStore = (project: string, readOnly: boolean) =>
         const db = new DatabaseSync(empty ? ":memory:" : path, {
           readOnly: readOnly && !empty,
         });
-        try {
-          db.exec("PRAGMA busy_timeout=15000; PRAGMA foreign_keys=ON;");
-          if (!readOnly) {
-            storage.check(db);
-            db.exec("PRAGMA journal_mode=WAL");
-          }
-          return new Repository(db);
-        } catch (e) {
-          db.close();
-          throw e;
-        }
+        return new Repository(db);
       }),
       (repo) => Effect.sync(() => repo.db.close()),
-    ),
+    ).pipe(Effect.tap(({ db }) => Effect.gen(function* () {
+      yield* attempt(() => {
+        db.exec("PRAGMA busy_timeout=15000; PRAGMA foreign_keys=ON;");
+        if (!readOnly) storage.check(db);
+      });
+      if (readOnly) return;
+      // Concurrent first writers can both hold a shared schema lock. SQLite
+      // returns BUSY immediately when waiting to promote it would deadlock.
+      const deadline = performance.now() + 15_000;
+      yield* Effect.try({
+        try: () => db.exec("PRAGMA journal_mode=WAL"),
+        catch: (error) => error,
+      }).pipe(
+        Effect.retry({
+          while: (error) => error instanceof Error && "errcode" in error &&
+            typeof error.errcode === "number" && (error.errcode & 255) === 5 &&
+            performance.now() < deadline,
+          schedule: Schedule.spaced("25 millis"),
+        }),
+        Effect.mapError(asProblem),
+      );
+    }))),
   );

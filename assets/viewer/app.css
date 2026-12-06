@@ -139,7 +139,7 @@ code { font-family: var(--mono); font-size: .9em; }
 .btn.action { background: var(--waiting-strong); border-color: transparent; color: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 4px 14px color-mix(in srgb, var(--waiting-strong) 30%, transparent); }
 .btn.action:hover { filter: brightness(1.06); }
 @media (prefers-color-scheme: dark) { .btn.action { color: #1d1300; } }
-.btn-sub { font-weight: 500; opacity: .75; font-size: 12px; }
+.btn-sub { font-weight: 500; opacity: .86; font-size: 12px; }
 .icon-button { display: inline-grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 10px; background: transparent; cursor: pointer; flex: none; color: var(--text); text-decoration: none; }
 .icon-button:hover { background: var(--surface-2); }
 .icon-button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -230,6 +230,19 @@ code { font-family: var(--mono); font-size: .9em; }
 .quiet-link .i { width: 14px; height: 14px; }
 .head-more { margin-left: auto; }
 .subtitle { color: var(--muted); font-size: 13px; }
+.caller-why { color: var(--text); font-size: 14px; max-width: 72ch; }
+.caller-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; margin-top: 4px; font-size: 12.5px; color: var(--muted); }
+.caller-line .i { width: 14px; height: 14px; margin-right: 2px; color: var(--k-call); }
+.caller-line a { color: var(--text); font-weight: 600; text-decoration: none; }
+.caller-line a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.caller-line .sep { color: var(--faint); }
+.caller-outcome { color: var(--text); font-weight: 600; }
+.caller-line .arrow { color: var(--faint); }
+.more.caller-inputs { margin-top: 2px; border: 0; max-width: 72ch; }
+.more.caller-inputs > summary { padding: 4px 0; font-size: 12.5px; justify-content: flex-start; width: max-content; max-width: 100%; }
+.caller-inputs > summary .chev { margin-left: 2px; }
+.more.caller-inputs .more-body { padding: 2px 0 6px; }
+.caller-inputs .facts { font-size: 12.5px; }
 .lede { color: var(--muted); max-width: 70ch; font-size: 14px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .banner { padding: 9px 13px; border-radius: 10px; font-size: 13px; }
 .banner.blocked { background: var(--blocked-soft); color: var(--text); border: 1px solid color-mix(in srgb, var(--blocked) 30%, transparent); }
@@ -563,8 +576,7 @@ a.now-card.result:active { transform: translateY(1px); }
 .graph .node .title { font-size: 14px; font-weight: 600; fill: var(--text); letter-spacing: -.005em; }
 .graph .node .status-line { font-size: 12.5px; font-weight: 600; fill: var(--w-text, var(--muted)); }
 .graph .node .count { font-size: 11.5px; font-weight: 650; fill: var(--muted); font-variant-numeric: tabular-nums; }
-.graph .k-check .box { fill: var(--bg); stroke-dasharray: 3 3; }
-.graph .node.side .box { fill: var(--surface-2); }
+/* A box is dashed only when a run has not visited its step; kind and layout never change the border. */
 .graph .node.dim, .graph .start.dim, .graph .end.dim { opacity: .32; }
 .graph .node.unvisited .box { fill: transparent; stroke-dasharray: 3 4; }
 .graph .node.unvisited .title { fill: var(--muted); font-weight: 500; }
@@ -572,7 +584,7 @@ a.now-card.result:active { transform: translateY(1px); }
 .graph .node.unvisited.selected .box { fill: var(--surface); }
 /* The current step is marked, not animated: the viewer cannot see work happen. */
 .graph .node.current .box { stroke-width: 2; stroke: var(--w); stroke-dasharray: none; fill: var(--surface); }
-.graph .node.current.w-unclaimed .box, .graph .node.current.w-automatic .box { stroke: var(--muted); stroke-dasharray: 5 4; }
+.graph .node.current.w-unclaimed .box, .graph .node.current.w-automatic .box { stroke: var(--muted); }
 .graph .node.current .halo { stroke: color-mix(in srgb, var(--w) 24%, transparent); stroke-width: 6; }
 .graph .node.current.w-decision .halo { animation: breathe 2.6s ease-in-out infinite; }
 .graph .node.current.w-processing .box { stroke: color-mix(in srgb, var(--w) 40%, var(--line)); }
@@ -649,7 +661,8 @@ a.now-card.result:active { transform: translateY(1px); }
 .claim-line.w-blocked { background: var(--blocked-soft); border-color: color-mix(in srgb, var(--blocked) 30%, transparent); }
 .claim-line time, .claim-line .w-time { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .visit-name { display: grid; gap: 1px; min-width: 0; }
-.visit-step { font-size: 13px; color: var(--muted); }
+.visit-step { font-size: 13px; color: var(--muted); max-width: 72ch; }
+.visit-wf { color: var(--faint); }
 .wb-icon .i { width: 20px; height: 20px; }
 .wait-text { min-width: 0; display: grid; gap: 1px; overflow-wrap: anywhere; }
 .wait-text b { color: var(--waiting); font-size: 13px; }

@@ -333,6 +333,40 @@ function chosenOutcome(wf, v) {
   return step && step.outcomes.length > 1 ? v.outcome : null;
 }
 
+/** The step of the parent run that called this run, with its authored purpose. */
+function callerOf(run, sess = state.session) {
+  if (!run?.parent) return null;
+  const parent = runIn(sess, run.parent);
+  if (!parent) return null;
+  const visit = parent.visits.find((v) => v.n === run.parentVisit) ?? parent.visits.find((v) => v.children.includes(run.id)) ?? null;
+  const step = visit ? sess.workflows[parent.workflow]?.steps.find((x) => x.id === visit.step) ?? null : null;
+  return { parent, visit, step, href: visit ? visitHref(parent.id, visit.n) : "#/run/" + parent.id };
+}
+
+/** How the calling step ended: the outcome it took and where the caller went next. */
+function callerReturn(caller, sess = state.session) {
+  const v = caller.visit;
+  if (!v?.ended) return null;
+  const pwf = sess.workflows[caller.parent.workflow];
+  const outcome = v.outcome ?? null;
+  const nextVisit = v.next && v.next !== END ? caller.parent.visits.find((x) => x.n > v.n && x.step === v.next) : null;
+  const where = !v.next || v.next === END ? h("span", { text: "End" }) : nextVisit ? h("a", { href: visitHref(caller.parent.id, nextVisit.n), text: stepTitle(pwf, v.next) }) : h("span", { text: stepTitle(pwf, v.next) });
+  return [h("span", { class: "sep", "aria-hidden": "true", text: " · " }), h("span", { text: "returned " }), outcome ? h("b", { class: "caller-outcome", text: outcome }) : null, h("span", { class: "arrow", text: outcome ? " → " : "→ " }), where];
+}
+
+/** What the called workflow is given, as its author names and describes it. */
+function callerInputs(run, wf) {
+  const start = wf?.starts.find((x) => x.name === run.start) ?? (wf?.starts.length === 1 ? wf.starts[0] : null);
+  const inputs = start?.inputs ?? [];
+  if (!inputs.length) return null;
+  return disclose(
+    "caller-inputs:" + run.workflow + ":" + (run.start ?? ""),
+    "Given " + inputs.map((i) => i.name).join(", "),
+    h("dl", { class: "facts" }, inputs.map((i) => [h("dt", { class: "mono", text: i.name }), h("dd", { text: i.description ?? "No description" })])),
+    { cls: "caller-inputs" },
+  );
+}
+
 function stepTitle(wf, id) {
   if (id === null || id === undefined || id === END) return "End";
   return wf?.steps.find((x) => x.id === id)?.title ?? id;
@@ -876,7 +910,28 @@ function renderRunHead(run, wf) {
   const crumbs = h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/", text: "Home" }));
   path.slice(0, -1).forEach((r) => crumbs.append(h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("a", { href: "#/run/" + r.id, text: runName(r) })));
   const start = run.start ? wf?.starts.find((x) => x.name === run.start) : null;
-  const subtitle = run.parent ? "Runs " + (wf?.title ?? run.workflow) : start?.description ? "Started: " + start.description : null;
+  // A called run keeps its caller in front: what the calling step is for, and
+  // where it sits. The reusable workflow's own name comes second.
+  const caller = callerOf(run);
+  const subtitle = caller
+    ? [
+        caller.step?.summary ? h("p", { class: "subtitle caller-why", text: caller.step.summary }) : null,
+        h(
+          "p",
+          { class: "caller-line" },
+          icon("call"),
+          h("span", { text: "Called by " }),
+          h("a", { href: caller.href, text: runName(caller.parent) + (caller.visit && caller.step && caller.step.title !== runName(run) ? " › " + caller.step.title : "") }),
+          h("span", { class: "sep", "aria-hidden": "true", text: " · " }),
+          h("span", { text: "uses " }),
+          h("a", { href: workflowHref(run.workflow), text: wf?.title ?? fileTitle(run.workflow) }),
+          callerReturn(caller),
+        ),
+        callerInputs(run, wf),
+      ]
+    : start?.description
+      ? h("p", { class: "subtitle", text: "Started: " + start.description })
+      : null;
   mounted.head.replaceChildren(
     ...[crumbs,
     h(
@@ -890,10 +945,10 @@ function renderRunHead(run, wf) {
         "span",
         { class: "head-meta" },
         run.visits[0] ? time(run.visits[0].started, "began ") : null,
-        h("a", { href: workflowHref(run.workflow), class: "quiet-link", title: "Open the definition of " + (wf?.title ?? run.workflow) }, icon("doc"), h("span", { text: "Definition" })),
+        caller ? null : h("a", { href: workflowHref(run.workflow), class: "quiet-link", title: "Open the definition of " + (wf?.title ?? run.workflow) }, icon("doc"), h("span", { text: "Definition" })),
       ),
     ),
-    subtitle ? h("p", { class: "subtitle", text: subtitle }) : null].filter(Boolean),
+    subtitle].flat().filter(Boolean),
   );
   document.title = runName(run) + (status === "active" || status === "waiting" ? "" : " · " + STATUS_LABEL[status]) + " · overmAInd";
 }
@@ -1345,15 +1400,33 @@ function runFacts(run) {
   const startNode = run.start ? "@start:" + run.start : "@start";
   if (visits.length) bump(startNode + "→" + visits[0].step);
   let latest = null;
+  // Which of a route's outcomes the run actually reported, and how often.
+  const edgeOutcomes = new Map();
   for (const v of visits)
     if (v.ended) {
       latest = v.step + "→" + (v.next ?? END);
       bump(latest);
+      if (v.outcome) {
+        const m = edgeOutcomes.get(latest) ?? new Map();
+        m.set(v.outcome, (m.get(v.outcome) ?? 0) + 1);
+        edgeOutcomes.set(latest, m);
+      }
     }
-  return { perStep, edgeCounts, latest, open: openVisit(run), visits, startNode };
+  return { perStep, edgeCounts, edgeOutcomes, latest, open: openVisit(run), visits, startNode };
 }
 
-const NO_FACTS = { perStep: new Map(), edgeCounts: new Map(), latest: null, open: null, visits: [], startNode: null };
+const NO_FACTS = { perStep: new Map(), edgeCounts: new Map(), edgeOutcomes: new Map(), latest: null, open: null, visits: [], startNode: null };
+
+/**
+ * A taken route names what was reported, not every outcome that leads there:
+ * "settled ×2, recheck" rather than "settled +1". Untaken routes keep the
+ * authored summary.
+ */
+function routeText(e, count, taken) {
+  const known = taken ? [...taken].filter(([o]) => e.outcomes.includes(o)) : [];
+  if (!count || e.outcomes.length < 2 || !known.length) return e.label.text + (count > 1 ? " ×" + count : "");
+  return known.map(([o, n]) => o + (n > 1 ? " ×" + n : "")).join(", ");
+}
 
 function textLines(lines, x, y, lh, cls) {
   return lines.map((line, i) => s("text", { class: cls, x, y: y + i * lh, text: line + " " }));
@@ -1442,10 +1515,11 @@ function drawDiagram() {
     if (latest) g.append(s("path", { class: "flow", d: pathOf(e.points, 9) }));
     if (e.dot) g.append(s("circle", { class: "joint", cx: e.dot.x, cy: e.dot.y, r: 2.4 }));
     const fromTitle = isStart(e.from) ? "Start" : stepTitle(wf, e.from);
-    g.append(s("title", { text: fromTitle + " → " + stepTitle(wf, e.to) + (e.outcomes.length ? " when " + e.outcomes.join(" or ") : "") + (count ? " · taken " + plural(count, "time") : "") }));
+    const taken = facts.edgeOutcomes.get(e.id);
+    g.append(s("title", { text: fromTitle + " → " + stepTitle(wf, e.to) + (e.outcomes.length ? " when " + e.outcomes.join(" or ") : "") + (count ? " · taken " + plural(count, "time") + (taken?.size ? " (" + [...taken].map(([o, n]) => o + (n > 1 ? " ×" + n : "")).join(", ") + ")" : "") : "") }));
     routeLayer.append(g);
     if (e.label && (!quiet.has(e) || hot || latest)) {
-      const text = e.label.text + (count > 1 ? " ×" + count : "");
+      const text = routeText(e, count, taken);
       labelLayer.append(s("text", { class: "route-label " + cls, x: e.label.x, y: e.label.y, "text-anchor": e.label.anchor, text }));
     }
   }

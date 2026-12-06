@@ -868,9 +868,7 @@ export function createVisits(ctx) {
     const NAMES = { finished: "Finished", decision: "Decision requested", released: "Released", waiting: "Waiting", processing: "Processing", blocked: "Blocked", unclaimed: "Unclaimed", claimed: "Claimed", automatic: "Automatic", idle: "Other" };
     const fb = (id) => h("button", { type: "button", "data-fk": "filter-" + id, "aria-pressed": String(ui.filter === id), onclick: () => ((ui.filter = id), changed()), text: (id === "all" ? "All" : NAMES[id]) + " " + counts.get(id) });
     const tile = (k) => {
-      const visits = k.visits.filter((x) => !x.superseded);
-      const src = [...visits].reverse().find((x) => x.thumbnail);
-      const target = src?.thumbnail?.from ?? (src ? { run: k.id, n: src.n } : null);
+      const { src, target } = resultOf(k) ?? {};
       const t = src ? thumb(src.thumbnail.url) : null;
       const w = work.get(k);
       const name = ctx.runName(k);
@@ -884,7 +882,7 @@ export function createVisits(ctx) {
     };
     // One called run is this visit's work itself: show where it is and what
     // it needs, with its action, instead of a one-tile gallery.
-    if (kids.length === 1) return soloChild(kids[0], kids[0].visits.some((x) => !x.superseded && x.thumbnail) ? tile(kids[0]) : null);
+    if (kids.length === 1) return soloChild(kids[0], kids[0].visits.some((x) => !x.superseded && x.thumbnail) ? tile(kids[0]) : null, resultOf(kids[0]));
     return h(
       "section",
       { class: "kids-wrap", "aria-label": "Called runs" },
@@ -899,10 +897,37 @@ export function createVisits(ctx) {
     );
   }
 
-  function soloChild(k, media) {
+  /** The newest result a called run published, and the visit that holds it. */
+  function resultOf(k) {
+    const src = [...k.visits].reverse().find((x) => !x.superseded && x.thumbnail);
+    if (!src) return null;
+    return { src, label: src.thumbnail.label, target: src.thumbnail.from ?? { run: k.id, n: src.n } };
+  }
+
+  function soloChild(k, media, res) {
     const open = ctx.frontier(k);
     const w = ctx.runWork(k);
     const f = open[0];
+    // A returned call is summed up by what it produced: name it and open it.
+    if (!f && res && w.key === "finished") {
+      return h(
+        "section",
+        { class: "solo w-" + w.key, "aria-label": "Called run" },
+        media,
+        h(
+          "div",
+          { class: "solo-body" },
+          h("p", { class: "solo-state" }, h("span", { class: "now-dot w-" + w.key, "aria-hidden": "true" }), h("b", { text: w.label }), ctx.workTime(w) ? [" · ", ctx.workTime(w)] : null),
+          h("p", { class: "solo-where", text: res.label }),
+          h(
+            "div",
+            { class: "solo-act" },
+            h("a", { class: "btn", href: visitHref(res.target.run, res.target.n) }, h("span", { text: "Open result" }), icon("next")),
+            h("a", { class: "btn ghost", href: "#/run/" + k.id }, h("span", { text: "Open the run" })),
+          ),
+        ),
+      );
+    }
     return h(
       "section",
       { class: "solo w-" + w.key + (w.key === "processing" ? " has-activity" : ""), "aria-label": "Called run" },
@@ -1025,12 +1050,21 @@ export function createVisits(ctx) {
     // Inside a called run, the caller's title says what this is; the step
     // title says where in that run it is.
     const title = run.parent ? ctx.runName(run) : ctx.stepTitle(wf, v.step);
+    const step = wf?.steps.find((x) => x.id === v.step);
     el.replaceChildren(
       crumbs,
       h(
         "div",
         { class: "title-row visit-title" },
-        h("div", { class: "visit-name" }, h("h1", { text: title }), run.parent ? h("p", { class: "visit-step", text: ctx.stepTitle(wf, v.step) }) : null),
+        h(
+          "div",
+          { class: "visit-name" },
+          h("h1", { text: title }),
+          // A reused workflow's step names are its own; say whose they are.
+          run.parent ? h("p", { class: "visit-step" }, h("span", { class: "visit-wf", text: (wf?.title ?? run.workflow) + " › " }), h("span", { text: ctx.stepTitle(wf, v.step) })) : null,
+          // A call's page explains what the calling step is for.
+          !run.parent && step?.call && step.summary ? h("p", { class: "visit-step", text: step.summary }) : null,
+        ),
         statusChip,
         h("span", { class: "grow" }),
         total > 1 || v.superseded
