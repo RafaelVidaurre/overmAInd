@@ -119,10 +119,22 @@ function visitDTO(db: DatabaseSync, project: string, run: Run, visit: Visit, n: 
   };
 }
 
+function callOrigin(session: Session, run: Run) {
+  const parent = run.parent ? session.runs[run.parent] : undefined;
+  if (!parent) return null;
+  const at = parent.visits.findIndex((v) => v.children.includes(run.id));
+  if (at < 0) return null;
+  const visit = parent.visits[at];
+  const step = stepOf(session, parent, visit);
+  const index = visit.children.indexOf(run.id);
+  // The runner starts fork branches by sorted name and per-item calls in input order.
+  const detail = step?.fork ? Object.keys(step.fork).sort()[index] : step?.each ? `Item ${index + 1}` : null;
+  return { visit: at + 1, title: detail ? `${visit.title} · ${detail}` : visit.title };
+}
+
 function runDTO(db: DatabaseSync, project: string, session: Session, run: Run): RunDTO {
   const status = runStatus(session, run);
-  const parent = run.parent ? session.runs[run.parent] : undefined;
-  const at = parent?.visits.findIndex((v) => v.children.includes(run.id));
+  const origin = callOrigin(session, run);
   return {
     id: run.id,
     parent: run.parent ?? null,
@@ -132,7 +144,8 @@ function runDTO(db: DatabaseSync, project: string, session: Session, run: Run): 
       status === "waiting"
         ? clip(currentWait(openVisit(run))?.reason ?? "", 280)
         : null,
-    parentVisit: at !== undefined && at >= 0 ? at + 1 : null,
+    parentVisit: origin?.visit ?? null,
+    callTitle: origin?.title ?? null,
     start: typeof run.start === "string" ? run.start : null,
     visits: run.visits.map((v, i) => visitDTO(db, project, run, v, i + 1, status === "waiting" && !v.superseded && !session.finished)),
   };
@@ -158,6 +171,7 @@ function summary(session: Session): RunSummaryDTO {
           workflow: run.file,
           step: visit!.step,
           title: visit!.title,
+          callTitle: callOrigin(session, run)?.title ?? null,
         }));
   return {
     id: session.id,

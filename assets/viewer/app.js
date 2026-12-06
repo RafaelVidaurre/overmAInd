@@ -1,16 +1,21 @@
 // overmAInd viewer. Read-only: it fetches the local server's DTOs for the
 // project's workflow definitions and runs, and listens for change events.
 // All text is inserted with textContent.
+//
+// Every page answers one question first and keeps the rest one interaction
+// away:
+//   home      What needs me, and what is running?
+//   workflow  What does this workflow do, and how does it start?
+//   run       Where is this run now, and does it need me?
+//   visit     What did this attempt produce? (visit.js)
 
 import { END, isStart, kindLabel, layoutWorkflow, pathOf, THUMB } from "/assets/graph.js";
-import { $, ICONS, STATUS_LABEL, ago, chip, clip, h, icon, narrow, plainCode, plural, s, shortId, span, time } from "/assets/ui.js";
+import { $, STATUS_LABEL, ago, chip, disclose, h, icon, narrow, plainCode, plural, reducedMotion, s, shortId, span, time, viewTransition } from "/assets/ui.js";
 import { createVisits, visitHref } from "/assets/visit.js";
 
 // ---------- state ----------
 
-const stored = localStorage.getItem("overmaind.list");
 const state = {
-  list: stored === "runs" || stored === "workflows" ? stored : null,
   runs: null,
   runsError: null,
   workflows: null,
@@ -19,10 +24,13 @@ const state = {
   definitionError: null,
   session: null,
   sessionError: null,
+  /** Live run trees for the home page, by root ID. */
+  trees: new Map(),
   focus: null,
-  tab: "diagram",
+  tab: "map",
   selected: null,
   showSuperseded: false,
+  historyAll: false,
   counts: new Map(),
 };
 
@@ -35,19 +43,20 @@ const lightRender = (diagram) => {
   clearTimeout(lightTimer);
   lightTimer = setTimeout(() => {
     if (mounted?.kind === "visit") renderDetail();
-    else if (mounted?.kind === "run") {
-      renderInspector();
+    else if (mounted?.kind === "run" || mounted?.kind === "workflow") {
+      renderSide();
       if (diagram) drawDiagram();
-    }
+      if (mounted.kind === "run") renderNow();
+    } else if (mounted?.kind === "home") renderHome();
   }, 16);
 };
 const visitView = createVisits({
   state,
   runById: (id) => runById(id),
   chain: (run) => chain(run),
+  runName: (run) => runName(run),
   stepTitle: (wf, id) => stepTitle(wf, id),
   statusOf: (run) => statusOf(run),
-  kidLinks: (ids) => kidLinks(ids),
   backToRun: (run, step, n) => backToRun(run, step, n),
   rerender: () => lightRender(false),
   thumbChanged: () => lightRender(true),
@@ -63,13 +72,14 @@ function parseRoute() {
     try {
       return { kind: "workflow", file: decodeURIComponent(wf[1]) };
     } catch {}
-  return { kind: "list" };
+  return { kind: "home" };
 }
 
-const routeKey = (r = parseRoute()) => (r.kind === "run" ? r.id : r.kind === "visit" ? r.id + "/visit/" + r.n : r.kind === "workflow" ? "wf:" + r.file : null);
+const routeKey = (r = parseRoute()) => (r.kind === "run" ? r.id : r.kind === "visit" ? r.id + "/visit/" + r.n : r.kind === "workflow" ? "wf:" + r.file : "home");
 const isRunRoute = (r) => r.kind === "run" || r.kind === "visit";
 const workflowHref = (file) => "#/workflow/" + encodeURIComponent(file);
 const workflowEntry = (file) => state.workflows?.find((w) => w.file === file);
+const isLive = (r) => r.status !== "finished" && r.status !== "cancelled" && r.status !== "superseded";
 
 // ---------- data ----------
 
@@ -86,6 +96,21 @@ async function getJSON(path) {
 
 const STORAGE_ERRORS = ["Update viewer", "Run overmaind migrate"];
 const settle = (promise) => promise.then((value) => value, (error) => ({ error }));
+
+// The home page names current work and offers reviews, which needs each live
+// run's tree. Trees are refetched only when their run changed.
+async function loadTrees() {
+  const live = (state.runs ?? []).filter(isLive);
+  const keep = new Set(live.map((r) => r.id));
+  for (const id of state.trees.keys()) if (!keep.has(id)) state.trees.delete(id);
+  const changed = live.filter((r) => state.trees.get(r.id)?.updated !== r.updated);
+  for (let i = 0; i < changed.length; i += 8) {
+    await Promise.all(changed.slice(i, i + 8).map(async (r) => {
+      const res = await settle(getJSON("/api/runs/" + r.id));
+      if (res.value) state.trees.set(r.id, { updated: r.updated, session: res.value });
+    }));
+  }
+}
 
 let inflight = null;
 let again = false;
@@ -115,7 +140,7 @@ async function refresh() {
         state.workflows = workflows.value ?? [];
         state.workflowsError = null;
       }
-      if (state.list === null && state.runs !== null) state.list = state.runs.some(isLive) ? "runs" : "workflows";
+      if (r.kind === "home" && state.runs) await loadTrees();
       if (failures.length === 4 - [session, definition].filter((x) => x === null).length) setLive("offline", "Offline");
       else if (failures.some((m) => STORAGE_ERRORS.includes(m))) setLive("offline", failures.find((m) => STORAGE_ERRORS.includes(m)));
       else if (!failures.length && streamOpen) setLive("live", "Live");
@@ -123,6 +148,7 @@ async function refresh() {
       if (isRunRoute(r) && !session.error) {
         state.session = session.value ?? null;
         state.sessionError = session.missing ? "missing" : null;
+        if (state.session) state.session.focus = r.id;
       } else if (!isRunRoute(r)) state.session = null;
       if (r.kind === "workflow" && !definition.error) {
         state.definition = definition.value ?? null;
@@ -154,6 +180,7 @@ function scheduleRefresh() {
 function setLive(stateName, label) {
   const el = $("#live");
   el.dataset.state = stateName;
+  el.title = label;
   el.lastElementChild.textContent = label;
 }
 
@@ -177,10 +204,6 @@ function connect() {
   });
 }
 
-// ---------- list ----------
-
-const isLive = (r) => r.status !== "finished" && r.status !== "cancelled";
-
 function storageHint(message) {
   if (message === "Run overmaind migrate") return "This project's run storage needs an upgrade. Run overmaind migrate in the project.";
   if (message === "Update viewer") return "The run storage is newer than this viewer. Update overmaind and restart the viewer.";
@@ -189,143 +212,15 @@ function storageHint(message) {
 
 const runsOf = (file) => (state.runs ?? []).filter((r) => r.workflow === file);
 
-function renderList() {
-  const list = $("#runs");
-  const mode = state.list ?? "workflows";
-  for (const b of $("#filters").querySelectorAll("button")) {
-    b.setAttribute("aria-pressed", String(b.dataset.filter === mode));
-    const n = b.dataset.filter === "workflows" ? state.workflows?.length : state.runs?.filter(isLive).length;
-    b.querySelector(".count").textContent = n ? String(n) : "";
-  }
-  list.setAttribute("aria-label", mode === "workflows" ? "Workflows" : "Runs");
-  if (mode === "workflows") return renderWorkflowList(list);
-  renderRunList(list);
-}
+// ---------- run trees ----------
 
-function renderRunList(list) {
-  if (state.runs === null) {
-    list.replaceChildren(
-      ...(state.runsError
-        ? [h("li", { class: "empty" }, h("h2", { text: "Run history unavailable" }), h("p", { text: storageHint(state.runsError) }))]
-        : [h("li", { class: "skeleton" }), h("li", { class: "skeleton" })]),
-    );
-    return;
-  }
-  const focusRoot = state.session?.root;
-  const card = (r) => {
-    const now = r.current[0];
-    return h(
-      "li",
-      {},
-      h(
-        "a",
-        { class: "card run-card", href: "#/run/" + r.id, "aria-current": String(r.id === focusRoot) },
-        h("div", { class: "row" }, h("span", { class: "title", text: r.title }), chip(r.status)),
-        now ? h("div", { class: "now" }, now.run === r.id ? "At " : "In a called workflow at ", h("b", { text: now.title })) : null,
-        h("div", { class: "meta" }, time(r.updated, "updated "), r.runs > 1 ? h("span", { text: plural(r.runs - 1, "called run") }) : null, clip(r.attachmentCount ?? 0, plural(r.attachmentCount ?? 0, "attachment") + " in this run")),
-      ),
-    );
-  };
-  const live = state.runs.filter(isLive);
-  const done = state.runs.filter((r) => !isLive(r));
-  const items = [];
-  if (state.runsError) items.push(h("li", { class: "list-note", text: "Showing the last readable runs. " + storageHint(state.runsError) }));
-  if (!state.runs.length)
-    items.push(
-      h(
-        "li",
-        { class: "empty" },
-        h("h2", { text: "No runs yet" }),
-        h("p", { text: "A run appears here as soon as someone starts a workflow." }),
-        state.workflows?.length ? h("button", { type: "button", class: "link-button", text: "Browse workflows", onclick: () => setList("workflows") }) : null,
-      ),
-    );
-  else if (!live.length) items.push(h("li", { class: "list-note", text: "Nothing is running." }));
-  items.push(...live.map(card));
-  if (done.length)
-    items.push(
-      h(
-        "li",
-        { class: "group" },
-        h("details", { open: !live.length || state.session?.status === "finished" ? true : undefined }, h("summary", { text: "Finished and cancelled · " + done.length }), h("ul", { class: "cards" }, done.map(card))),
-      ),
-    );
-  list.replaceChildren(...items);
-}
-
-function renderWorkflowList(list) {
-  if (state.workflows === null) {
-    list.replaceChildren(
-      ...(state.workflowsError
-        ? [h("li", { class: "empty" }, h("h2", { text: "Workflows unavailable" }), h("p", { text: "The workflow definitions could not be read." }))]
-        : [h("li", { class: "skeleton" }), h("li", { class: "skeleton" })]),
-    );
-    return;
-  }
-  if (!state.workflows.length) {
-    list.replaceChildren(
-      h(
-        "li",
-        { class: "empty" },
-        h("h2", { text: "No workflows yet" }),
-        h("p", {}, "Add Markdown workflows under ", h("code", { text: ".overmaind/workflows" }), " or run ", h("code", { text: "overmaind new NAME" }), "."),
-      ),
-    );
-    return;
-  }
-  const r = parseRoute();
-  const focus = r.kind === "workflow" ? r.file : null;
-  const calledByOthers = new Set(state.workflows.flatMap((w) => w.calls));
-  const card = (w) => {
-    const live = runsOf(w.file).filter(isLive).length;
-    const ways = w.starts.length > 1 ? plural(w.starts.length, "way") + " to start" : w.inputs.length ? "needs " + w.inputs.join(", ") : "no inputs";
-    return h(
-      "li",
-      {},
-      h(
-        "a",
-        { class: "card workflow-card" + (w.problem ? " invalid" : ""), href: workflowHref(w.file), "aria-current": String(w.file === focus), title: w.file },
-        h("div", { class: "row" }, h("span", { class: "title", text: w.title ?? w.name ?? w.file }), w.problem ? chip("blocked", "Invalid") : live ? chip("active", live + " running") : null),
-        w.summary ? h("p", { class: "summary", text: w.summary }) : null,
-        w.problem ? h("p", { class: "problem", text: w.problem }) : h("div", { class: "meta" }, h("span", { text: plural(w.steps, "step") }), h("span", { text: ways })),
-      ),
-    );
-  };
-  const main = state.workflows.filter((w) => !calledByOthers.has(w.file));
-  const blocks = state.workflows.filter((w) => calledByOthers.has(w.file));
-  list.replaceChildren(
-    ...main.map(card),
-    ...(blocks.length
-      ? [
-          h(
-            "li",
-            { class: "group" },
-            h(
-              "details",
-              { open: blocks.some((w) => w.file === focus) ? true : undefined },
-              h("summary", { text: "Used inside other workflows · " + blocks.length }),
-              h("ul", { class: "cards" }, blocks.map(card)),
-            ),
-          ),
-        ]
-      : []),
-  );
-}
-
-function setList(mode) {
-  state.list = mode;
-  localStorage.setItem("overmaind.list", mode);
-  renderList();
-}
-
-// ---------- shared detail parts ----------
-
+const runIn = (sess, id) => sess?.runs.find((r) => r.id === id);
 function runById(id) {
-  return state.session?.runs.find((r) => r.id === id);
+  return runIn(state.session, id);
 }
-function chain(run) {
+function chain(run, sess = state.session) {
   const out = [];
-  for (let r = run; r; r = r.parent ? runById(r.parent) : null) out.unshift(r);
+  for (let r = run; r; r = r.parent ? runIn(sess, r.parent) : null) out.unshift(r);
   return out;
 }
 const liveVisits = (run) => run.visits.filter((v) => !v.superseded);
@@ -333,7 +228,29 @@ function openVisit(run) {
   const v = liveVisits(run).at(-1);
   return v && !v.ended ? v : null;
 }
-const statusOf = (run) => (run.id === state.session.root ? state.session.status : run.status);
+const statusIn = (sess, run) => (run.id === sess.root ? sess.status : run.status);
+const statusOf = (run) => statusIn(state.session, run);
+
+/** A child run is named by the step that called it; a root by its workflow. */
+function runName(run, sess = state.session) {
+  if (!run) return "";
+  return run.callTitle ?? sess?.workflows[run.workflow]?.title ?? fileTitle(run.workflow);
+}
+const fileTitle = (file) => workflowEntry(file)?.title ?? file.split("/").pop().replace(/\.md$/, "");
+
+/** The open work in a run's subtree, deepest first: waiting, then blocked, then active. */
+function frontier(sess, from) {
+  const out = [];
+  const walk = (run) => {
+    const open = openVisit(run);
+    const kids = sess.runs.filter((k) => k.parent === run.id && isLive(k) && (!open || open.children.includes(k.id)));
+    if (kids.length) for (const k of kids) walk(k);
+    else if (open) out.push({ run, visit: open, status: open.waiting ? "waiting" : statusIn(sess, run) === "blocked" ? "blocked" : "active" });
+  };
+  if (from) walk(from);
+  const rank = { waiting: 0, blocked: 1, active: 2 };
+  return out.sort((a, b) => rank[a.status] - rank[b.status]);
+}
 
 function stepTitle(wf, id) {
   if (id === null || id === undefined || id === END) return "End";
@@ -347,8 +264,23 @@ function calledTitle(file) {
   return known ?? file.split("/").pop().replace(/\.md$/, "");
 }
 
-function workflowLink(file, label) {
-  return h("a", { class: "wf-link", href: workflowHref(file), onclick: (e) => e.stopPropagation() }, icon("call"), h("span", { text: label ?? calledTitle(file) }));
+/** The newest thumbnail in a run's subtree, with the visit it opens. */
+function latestThumb(sess, run) {
+  let best = null;
+  const walk = (r) => {
+    for (const v of liveVisits(r)) if (v.thumbnail?.url && (!best || Date.parse(v.started) >= Date.parse(best.v.started))) best = { run: r, v };
+    for (const k of sess.runs.filter((k) => k.parent === r.id)) walk(k);
+  };
+  walk(run);
+  if (!best) return null;
+  const from = best.v.thumbnail.from && typeof best.v.thumbnail.from.run === "string" ? best.v.thumbnail.from : { run: best.run.id, n: best.v.n };
+  return { url: best.v.thumbnail.url, label: best.v.thumbnail.label || "Attachment", href: visitHref(from.run, from.n) };
+}
+
+function thumbImg(url, alt = "", cls = "thumb") {
+  const t = visitView.thumb(url);
+  if (t.status === "ok") return h("img", { class: cls, src: t.data, alt, draggable: "false" });
+  return h("span", { class: cls + " ph" + (t.status === "loading" ? " loading" : ""), "aria-hidden": "true" });
 }
 
 const SAFE_HREF = /^(https?:|mailto:)/i;
@@ -423,23 +355,36 @@ const prose = (blocks) => h("div", { class: "prose" }, blockNodes(blocks));
 
 let mounted = null;
 
-// One frame for both pages: a header, then the diagram beside an inspector.
-// On a narrow screen the inspector becomes a bottom sheet and the run page
-// gets tabs for its activity.
 function mount(kind) {
+  mountInner(kind);
+  // Entrance animations run once per page, not on every live refresh.
+  const page = $("#detail").firstElementChild;
+  page?.classList.add("intro");
+  setTimeout(() => page?.classList.remove("intro"), 900);
+}
+
+function mountInner(kind) {
   const detail = $("#detail");
   if (kind === "visit") {
-    mounted = { kind, head: h("header", { class: "page-head" }), main: h("section", { class: "stagecol", "aria-label": "Visit" }), side: h("aside", { class: "inspector", "aria-label": "Visit details" }) };
-    detail.replaceChildren(mounted.head, h("div", { class: "workspace visit-view" }, mounted.main, mounted.side));
+    mounted = { kind, head: h("header", { class: "page-head" }), main: h("section", { class: "stagecol", "aria-label": "Attempt" }), side: h("aside", { class: "inspector", "aria-label": "Attempt details" }) };
+    detail.replaceChildren(h("div", { class: "page visit-page" }, mounted.head, h("div", { class: "workspace visit-view" }, mounted.main, mounted.side)));
     return;
   }
-  const canvas = h("div", { class: "canvas", "aria-label": "Workflow diagram" });
-  const inspector = h("aside", { class: "inspector", "aria-label": "Details" });
+  if (kind === "home") {
+    mounted = { kind, body: h("div", { class: "home" }) };
+    detail.replaceChildren(h("div", { class: "page home-page intro-host" }, mounted.body));
+    return;
+  }
+  const canvas = h("div", { class: "canvas" });
+  const locate = h("button", { type: "button", class: "locate", hidden: true, onclick: () => scrollToNow(true) }, icon("next", "dir"), h("span"));
+  const board = h("section", { class: "board", "aria-label": "Workflow diagram" }, canvas, locate);
+  board.addEventListener("scroll", () => syncLocate(), { passive: true });
+  const side = h("aside", { class: "inspector", "aria-label": "Details" });
   const tabs = kind === "run" ? h("div", { class: "tabs", role: "tablist", "aria-label": "Run views" }) : null;
   if (tabs)
     for (const [id, label] of [
-      ["diagram", "Diagram"],
-      ["activity", "Activity"],
+      ["map", "Map"],
+      ["history", "History"],
     ])
       tabs.append(
         h("button", {
@@ -450,27 +395,30 @@ function mount(kind) {
           onclick: () => {
             state.tab = id;
             syncTabs();
-            if (id === "diagram") drawDiagram();
+            if (id === "map") drawDiagram();
+            else renderHistory();
           },
         }),
       );
   mounted = {
     kind,
     head: h("header", { class: "page-head" }),
+    now: kind === "run" ? h("section", { class: "now", "aria-label": "Now" }) : null,
     canvas,
-    inspector,
+    board,
+    locate,
+    side,
     tabs,
-    activity: kind === "run" ? h("section", { class: "activity", "aria-label": "Activity" }) : null,
+    history: kind === "run" ? h("section", { class: "history-pane", "aria-label": "History" }) : null,
   };
   detail.replaceChildren(
-    mounted.head,
-    ...(tabs ? [tabs] : []),
     h(
       "div",
-      { class: "workspace" },
-      h("section", { class: "board" }, canvas),
-      ...(mounted.activity ? [mounted.activity] : []),
-      inspector,
+      { class: "page " + kind + "-page" },
+      mounted.head,
+      ...(mounted.now ? [mounted.now] : []),
+      ...(tabs ? [tabs] : []),
+      h("div", { class: "workspace" }, board, ...(mounted.history ? [mounted.history] : []), side),
     ),
   );
   syncTabs();
@@ -482,31 +430,27 @@ function syncTabs() {
   app.dataset.tab = state.tab;
 }
 
+function notice(title, body, link) {
+  return h("div", { class: "notice" }, h("div", { class: "notice-mark", "aria-hidden": "true" }, icon("info")), h("h2", { text: title }), body ? h("p", {}, body) : null, link ?? null);
+}
+
 function renderDetail() {
   const detail = $("#detail");
   const r = parseRoute();
-  if (r.kind === "workflow") return renderWorkflow(r.file);
-  if (r.kind === "list") {
-    mounted = null;
-    const any = state.runs?.length;
-    detail.replaceChildren(
-      h(
-        "div",
-        { class: "notice" },
-        h("h2", { text: any ? "Pick a workflow or a run" : "Pick a workflow" }),
-        h("p", { text: "A workflow shows how it starts, what each step does and where each result goes. A run shows where that work is now." }),
-      ),
-    );
+  if (r.kind === "home") {
+    if (mounted?.kind !== "home" || !detail.contains(mounted.body)) mount("home");
+    renderHome();
     return;
   }
+  if (r.kind === "workflow") return renderWorkflow(r.file);
   if (state.sessionError === "missing") {
     mounted = null;
-    detail.replaceChildren(h("div", { class: "notice" }, h("h2", { text: "Run not found" }), h("p", { text: "This project has no run with that ID. It may have been pruned." }), h("a", { href: "#/", text: "Workflows and runs" })));
+    detail.replaceChildren(notice("Run not found", "This project has no run with that ID. It may have been pruned.", h("a", { class: "btn", href: "#/", text: "Go home" })));
     return;
   }
   if (!state.session) {
     mounted = null;
-    detail.replaceChildren(h("div", { class: "skeleton page" }));
+    detail.replaceChildren(skeletonPage());
     return;
   }
   if (r.kind === "visit") {
@@ -525,16 +469,172 @@ function renderDetail() {
   }
   if (!mounted || mounted.kind !== "run" || !detail.contains(mounted.head)) mount("run");
   const run = runById(state.session.focus);
+  if (!run) {
+    detail.replaceChildren(notice("Run not found", "This run is not part of the loaded run tree.", h("a", { class: "btn", href: "#/", text: "Go home" })));
+    mounted = null;
+    return;
+  }
   const wf = state.session.workflows[run.workflow];
   renderRunHead(run, wf);
-  renderActivity(run, wf);
+  renderNow();
   drawDiagram();
-  renderInspector();
+  renderSide();
+  if (state.tab === "history") renderHistory();
   if (state.focusVisit) {
     const n = state.focusVisit;
     state.focusVisit = null;
-    requestAnimationFrame(() => (narrow() ? sheetBody : mounted.inspector).querySelector('[data-visit="' + n + '"]')?.focus());
+    requestAnimationFrame(() => (narrow() ? sheetBody : mounted.side).querySelector('[data-visit="' + n + '"]')?.focus());
   }
+}
+
+function skeletonPage() {
+  return h("div", { class: "page skeleton-page", "aria-busy": "true", "aria-label": "Loading" }, h("div", { class: "sk sk-title" }), h("div", { class: "sk sk-line" }), h("div", { class: "sk sk-block" }));
+}
+
+// ---------- home ----------
+
+function renderHome() {
+  document.title = "overmAInd";
+  const body = mounted.body;
+  if (state.runs === null && state.workflows === null) {
+    if (state.runsError || state.workflowsError) body.replaceChildren(notice("Nothing to show yet", storageHint(state.runsError)));
+    else body.replaceChildren(skeletonPage());
+    return;
+  }
+  const runs = state.runs ?? [];
+  const live = runs.filter(isLive);
+  const done = runs.filter((r) => !isLive(r));
+  const attention = [];
+  for (const r of live) {
+    const sess = state.trees.get(r.id)?.session;
+    if (!sess) {
+      if (r.status === "blocked") attention.push({ kind: "blocked", summary: r });
+      continue;
+    }
+    const root = runIn(sess, sess.root);
+    for (const f of frontier(sess, root)) if (f.status === "waiting" || f.status === "blocked") attention.push({ kind: f.status, summary: r, sess, ...f });
+  }
+  const sections = [];
+  sections.push(h("div", { class: "home-head" }, h("h1", { text: $("#project").textContent || "Workflows" }), h("p", { class: "home-sub", text: homeLine(attention, live) })));
+  if (state.runsError) sections.push(h("p", { class: "banner blocked", text: storageHint(state.runsError) }));
+  if (attention.length)
+    sections.push(section("Needs attention", h("div", { class: "attn-list" }, attention.map(attnCard)), "attention"));
+  if (live.length) sections.push(section("Running", h("div", { class: "run-grid" }, live.map(runCard))));
+  sections.push(workflowSection());
+  if (done.length)
+    sections.push(
+      disclose("home:earlier", "Earlier runs · " + done.length, h("ul", { class: "rows" }, done.map(earlierRow)), { cls: "earlier" }),
+    );
+  body.replaceChildren(...sections.filter(Boolean));
+}
+
+function homeLine(attention, live) {
+  const waiting = attention.filter((a) => a.kind === "waiting").length;
+  const blocked = attention.filter((a) => a.kind === "blocked").length;
+  if (waiting || blocked) return [waiting ? plural(waiting, "step") + " waiting" : null, blocked ? plural(blocked, "run") + " blocked" : null].filter(Boolean).join(" · ");
+  if (live.length) return plural(live.length, "run") + " in progress.";
+  return state.runs?.length ? "Nothing is running." : "No runs yet. Start a workflow from your agent.";
+}
+
+function section(title, content, cls = "") {
+  return h("section", { class: "home-section " + cls }, h("h2", { class: "section-title", text: title }), content);
+}
+
+function attnCard(a) {
+  const sess = a.sess;
+  const where = sess ? chain(a.run, sess).map((r) => runName(r, sess)) : [a.summary.title];
+  const title = a.run?.callTitle ?? a.visit?.title ?? a.summary.current[0]?.callTitle ?? a.summary.current[0]?.title ?? a.summary.title;
+  const href = a.visit ? visitHref(a.run.id, a.visit.n) : "#/run/" + a.summary.id;
+  const thumb = a.visit?.thumbnail?.url ?? (sess ? latestThumb(sess, a.run)?.url : null);
+  const action = a.kind === "waiting" ? visitView.actionButton(a.visit.waiting.action) : null;
+  const reason = a.kind === "waiting" ? a.visit.waiting.reason : blockedText(sess?.blocked ?? null);
+  return h(
+    "article",
+    { class: "attn " + a.kind },
+    thumb ? h("a", { class: "attn-thumb", href, tabindex: "-1", "aria-hidden": "true" }, thumbImg(thumb)) : h("span", { class: "attn-icon", "aria-hidden": "true" }, icon(a.kind === "waiting" ? "hand" : "alert")),
+    h(
+      "div",
+      { class: "attn-body" },
+      h("p", { class: "where", text: where.join(" › ") }),
+      h("h3", {}, h("a", { href, text: title })),
+      h("p", { class: "why", text: reason }),
+    ),
+    h(
+      "div",
+      { class: "attn-act" },
+      action ?? h("a", { class: "btn", href }, h("span", { text: a.kind === "blocked" ? "See why" : "Open" }), icon("next")),
+      a.kind === "waiting" ? time(a.visit.waiting.since) : null,
+    ),
+  );
+}
+
+function blockedText(kind) {
+  return kind === "check"
+    ? "An automatic check could not report an outcome. The next advance retries it."
+    : kind === "limit"
+      ? "Automatic advance paused at its work limit. The next advance continues."
+      : kind === "handoff"
+        ? "A workflow edit replaced assigned work. The previous worker must check in or hand it off."
+        : "The run could not advance automatically.";
+}
+
+function runCard(r) {
+  const sess = state.trees.get(r.id)?.session;
+  const root = sess ? runIn(sess, sess.root) : null;
+  const now = sess ? frontier(sess, root) : [];
+  const thumb = sess ? latestThumb(sess, root) : null;
+  const nowText = now.length
+    ? now.slice(0, 2).map((f) => f.run.callTitle ?? f.visit.title).join(", ") + (now.length > 2 ? " +" + (now.length - 2) : "")
+    : r.current.map((c) => c.callTitle ?? c.title).join(", ");
+  const st = r.status === "active" && now.some((f) => f.status === "waiting") ? "waiting" : r.status;
+  return h(
+    "a",
+    { class: "run-card", href: "#/run/" + r.id },
+    h("span", { class: "rc-thumb" }, thumb ? thumbImg(thumb.url) : h("span", { class: "thumb ph", "aria-hidden": "true" }, icon("pulse"))),
+    h(
+      "span",
+      { class: "rc-body" },
+      h("span", { class: "rc-top" }, h("b", { text: r.title }), chip(st)),
+      nowText ? h("span", { class: "rc-now" }, h("span", { class: "now-dot " + st, "aria-hidden": "true" }), h("span", { text: nowText })) : null,
+      h("span", { class: "rc-meta" }, time(r.updated, "updated ")),
+    ),
+  );
+}
+
+function earlierRow(r) {
+  return h("li", {}, h("a", { class: "row-link", href: "#/run/" + r.id }, h("span", { class: "row-title", text: r.title }), chip(r.status), h("span", { class: "row-meta" }, time(r.finished ?? r.updated))));
+}
+
+function workflowSection() {
+  if (state.workflows === null)
+    return section("Workflows", state.workflowsError ? h("p", { class: "hint", text: "The workflow definitions could not be read." }) : h("div", { class: "wf-grid" }, h("div", { class: "sk sk-card" }), h("div", { class: "sk sk-card" })));
+  if (!state.workflows.length)
+    return section(
+      "Workflows",
+      h("div", { class: "empty" }, h("p", {}, "Add Markdown workflows under ", h("code", { text: ".overmaind/workflows" }), " or run ", h("code", { text: "overmaind new NAME" }), ".")),
+    );
+  const calledByOthers = new Set(state.workflows.flatMap((w) => w.calls));
+  const card = (w) => {
+    const live = runsOf(w.file).filter(isLive).length;
+    return h(
+      "a",
+      { class: "wf-card" + (w.problem ? " invalid" : ""), href: workflowHref(w.file) },
+      h("span", { class: "wf-top" }, h("b", { text: w.title ?? w.name ?? w.file }), w.problem ? chip("blocked", "Invalid") : live ? chip("active", live + " running") : null),
+      w.summary && !w.problem ? h("span", { class: "wf-sum", text: w.summary }) : null,
+      w.problem ? h("span", { class: "wf-problem", text: w.problem }) : null,
+    );
+  };
+  const main = state.workflows.filter((w) => !calledByOthers.has(w.file));
+  const blocks = state.workflows.filter((w) => calledByOthers.has(w.file));
+  return section(
+    "Workflows",
+    h(
+      "div",
+      {},
+      h("div", { class: "wf-grid" }, main.map(card)),
+      blocks.length ? disclose("home:blocks", "Used inside other workflows · " + blocks.length, h("div", { class: "wf-grid" }, blocks.map(card)), { cls: "blocks" }) : null,
+    ),
+  );
 }
 
 // ---------- workflow page ----------
@@ -543,20 +643,14 @@ function renderWorkflow(file) {
   const detail = $("#detail");
   if (state.definitionError === "missing") {
     mounted = null;
-    detail.replaceChildren(
-      h("div", { class: "notice" }, h("h2", { text: "Workflow not found" }), h("p", {}, "No discoverable workflow in this project has the path ", h("code", { text: file }), "."), h("a", { href: "#/", text: "Workflows and runs" })),
-    );
+    detail.replaceChildren(notice("Workflow not found", ["No discoverable workflow in this project has the path ", h("code", { text: file }), "."], h("a", { class: "btn", href: "#/", text: "Go home" })));
     document.title = "Workflow not found · overmAInd";
     return;
   }
   const def = state.definition;
   if (!def || def.file !== file) {
     mounted = null;
-    detail.replaceChildren(
-      state.definitionError === "unavailable"
-        ? h("div", { class: "notice" }, h("h2", { text: "Workflow unavailable" }), h("p", { text: "The workflow definitions could not be read. This page retries on the next change." }))
-        : h("div", { class: "skeleton page" }),
-    );
+    detail.replaceChildren(state.definitionError === "unavailable" ? notice("Workflow unavailable", "The workflow definitions could not be read. This page retries on the next change.") : skeletonPage());
     return;
   }
   document.title = (def.title ?? file) + " · overmAInd";
@@ -565,25 +659,37 @@ function renderWorkflow(file) {
     detail.replaceChildren(
       h(
         "div",
-        { class: "definition-error" },
-        h("h2", { text: def.name ?? def.file }),
+        { class: "page definition-error" },
+        h("h1", { text: def.name ?? def.file }),
         h("p", { class: "banner blocked" }, h("b", { text: "This definition cannot be read. " }), def.error),
         h("p", { class: "hint", text: "Other workflows are unaffected. This page updates when the file is saved." }),
-        def.callers.length ? [h("h3", { text: "Called by" }), h("div", { class: "links" }, def.callers.map((c) => workflowLink(c.file, (c.title ?? c.file) + " · " + c.stepTitle)))] : null,
+        def.callers.length ? [h("h2", { class: "label", text: "Called by" }), h("div", { class: "links" }, def.callers.map((c) => workflowLink(c.file, (c.title ?? c.file) + " · " + c.stepTitle)))] : null,
       ),
     );
     return;
   }
   if (!mounted || mounted.kind !== "workflow" || !detail.contains(mounted.head)) mount("workflow");
   const firstPara = def.description.find((b) => b.t === "p");
-  mounted.head.replaceChildren(
-    h("div", { class: "title-row" }, h("h1", { text: def.title }), def.problems.length ? chip("blocked", "Invalid") : null,
-      h("button", { type: "button", class: "workflow-details", text: "Workflow details", onclick: selectOverview })),
+  const live = runsOf(def.file).filter(isLive);
+  mounted.head.replaceChildren(...[
+    h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/", text: "Home" }), h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("span", { text: "Workflow" })),
+    h(
+      "div",
+      { class: "title-row" },
+      h("h1", { text: def.title }),
+      def.problems.length ? chip("blocked", "Invalid") : null,
+      live.length ? h("a", { class: "chip active link", href: "#/run/" + live[0].id, text: plural(live.length, "run") + " live" }) : null,
+      h("button", { type: "button", class: "icon-button head-more", "aria-label": "Workflow details and how to start", title: "Details", onclick: () => selectOverview() }, icon("info")),
+    ),
     firstPara ? h("p", { class: "lede" }, inlineNodes(firstPara.c)) : null,
     ...def.problems.map((p) => h("p", { class: "banner blocked" }, h("b", { text: "Validation · " }), p)),
-  );
-  renderInspector();
+  ].filter(Boolean));
+  renderSide();
   drawDiagram();
+}
+
+function workflowLink(file, label) {
+  return h("a", { class: "pill-link", href: workflowHref(file), onclick: (e) => e.stopPropagation() }, icon("call"), h("span", { text: label ?? calledTitle(file) }));
 }
 
 function startCommand(def, start) {
@@ -591,44 +697,70 @@ function startCommand(def, start) {
   return "overmaind start " + (def.name ?? def.file) + (start.name ? " --start " + start.name : "") + input;
 }
 
-function startDetails(def, start, open) {
+function startCard(def, start, open) {
+  const key = "start:" + def.file + ":" + start.name;
+  const selected = state.selected === (start.name === null ? "@start" : "@start:" + start.name);
   return h(
-    "section",
-    { class: "start-card" + (open ? " open" : "") },
-    h("div", { class: "start-head" }, icon("start", "k-start"), h("div", {}, h("div", { class: "eyebrow", text: start.name ? "Start · " + start.name : "Start" }), h("h3", { text: start.description ?? (start.name ? start.name : "One way in") }))),
+    "article",
+    { class: "start-card" + (selected ? " selected" : "") },
     h(
-      "p",
-      { class: "begins" },
-      "Begins at ",
-      h("button", { type: "button", class: "link-button", text: stepTitle(def, start.at), onclick: () => select(start.at) }),
+      "button",
+      { type: "button", class: "start-head", onclick: () => select(start.name === null ? "@start" : "@start:" + start.name), "aria-description": "Locate this entry point on the diagram" },
+      h("span", { class: "start-icon", "aria-hidden": "true" }, icon("start")),
+      h("span", { class: "start-text" }, h("b", { text: start.description ?? (start.name ? start.name : "Start") }), h("span", { class: "hint", text: "Begins at " + stepTitle(def, start.at) })),
     ),
-    start.inputs.length
-      ? h(
-          "dl",
-          { class: "inputs" },
-          start.inputs.map((i) => [h("dt", {}, h("code", { text: i.name })), h("dd", {}, ...plainCode(i.description ?? ""))]),
+    start.inputs.length ? h("div", { class: "needs" }, h("span", { class: "hint", text: "Needs" }), start.inputs.map((i) => h("code", { class: "tag", text: i.name }))) : h("div", { class: "needs" }, h("span", { class: "hint", text: "Needs no input" })),
+    start.inputs.some((i) => i.description) || def.name
+      ? disclose(
+          key,
+          "Inputs and command",
+          [
+            start.inputs.length ? h("dl", { class: "inputs" }, start.inputs.map((i) => [h("dt", {}, h("code", { text: i.name })), h("dd", {}, ...plainCode(i.description ?? ""))])) : null,
+            def.name ? copyable(startCommand(def, start)) : h("p", { class: "hint", text: "Started by the workflows that call it." }),
+          ],
+          { open },
         )
-      : h("p", { class: "hint", text: "Needs no input." }),
-    def.name ? h("pre", { class: "command" }, h("code", { text: startCommand(def, start) })) : h("p", { class: "hint", text: "Started by the workflows that call it." }),
+      : null,
   );
+}
+
+function copyable(text) {
+  const btn = h("button", { type: "button", class: "copy", "aria-label": "Copy command" }, icon("copy"));
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.classList.add("done");
+      btn.setAttribute("aria-label", "Copied");
+      setTimeout(() => (btn.classList.remove("done"), btn.setAttribute("aria-label", "Copy command")), 1400);
+    } catch {}
+  });
+  return h("div", { class: "command" }, h("pre", {}, h("code", { text })), btn);
 }
 
 function workflowOverview(def) {
   const runs = runsOf(def.file);
   const rest = def.description.filter((b, i) => !(b.t === "p" && def.description.findIndex((x) => x.t === "p") === i));
   return [
-    h("h2", { class: "section-label", text: def.starts.length > 1 ? plural(def.starts.length, "way") + " to start" : "How it starts" }),
-    def.starts.map((st) => startDetails(def, st, def.starts.length === 1)),
-    def.outputs.length ? [h("h2", { class: "section-label", text: "Returns" }), h("p", { class: "outputs" }, def.outputs.map((o) => h("code", { text: o })))] : null,
-    rest.length ? [h("h2", { class: "section-label", text: "About" }), prose(rest)] : null,
-    def.callers.length ? [h("h2", { class: "section-label", text: "Used by" }), h("div", { class: "links" }, def.callers.map((c) => workflowLink(c.file, (c.title ?? c.file) + " → " + c.stepTitle)))] : null,
+    h("h2", { class: "label", text: def.starts.length > 1 ? plural(def.starts.length, "way") + " to start" : "How it starts" }),
+    h("div", { class: "starts" }, def.starts.map((st) => startCard(def, st, false))),
     runs.length
       ? [
-          h("h2", { class: "section-label", text: "Runs" }),
-          h("div", { class: "links" }, runs.slice(0, 8).map((r) => h("a", { class: "run-link", href: "#/run/" + r.id }, chip(r.status), h("span", { text: shortId(r.id) + " · " + ago(r.updated) })))),
+          h("h2", { class: "label", text: "Runs" }),
+          h(
+            "ul",
+            { class: "rows" },
+            runs.slice(0, 6).map((r) => h("li", {}, h("a", { class: "row-link", href: "#/run/" + r.id, title: "Run " + r.id }, chip(r.status), h("span", { class: "row-title" }, time(r.created, "began ")), h("span", { class: "row-meta" }, isLive(r) ? time(r.updated, "updated ") : null)))),
+          ),
         ]
       : null,
-    h("details", { class: "tech" }, h("summary", { text: "File" }), h("p", { class: "mono", text: def.file }), def.revision ? h("p", { class: "mono faint", text: "revision " + def.revision.slice(0, 12) }) : null),
+    rest.length ? disclose("about:" + def.file, "About this workflow", prose(rest)) : null,
+    def.outputs.length || def.callers.length
+      ? disclose("uses:" + def.file, def.callers.length ? "Returns and callers" : "Returns", [
+          def.outputs.length ? [h("h3", { class: "label", text: "Returns" }), h("div", { class: "tags" }, def.outputs.map((o) => h("code", { class: "tag", text: o })))] : null,
+          def.callers.length ? [h("h3", { class: "label", text: "Used by" }), h("div", { class: "links" }, def.callers.map((c) => workflowLink(c.file, (c.title ?? c.file) + " → " + c.stepTitle)))] : null,
+        ])
+      : null,
+    disclose("file:" + def.file, "File", [h("p", { class: "mono", text: def.file }), def.revision ? h("p", { class: "mono faint", text: "revision " + def.revision.slice(0, 12) }) : null], { cls: "tech" }),
   ];
 }
 
@@ -638,172 +770,219 @@ function renderRunHead(run, wf) {
   const sess = state.session;
   const path = chain(run);
   const status = statusOf(run);
-  const crumbs = path.length > 1 ? h("nav", { class: "crumbs", "aria-label": "Run path" }) : null;
-  path.forEach((r, i) => {
-    if (!crumbs) return;
-    if (i) crumbs.append(h("span", { class: "sep", text: "›" }));
-    const label = sess.workflows[r.workflow]?.title ?? r.workflow;
-    crumbs.append(r.id === run.id ? h("span", { "aria-current": "page", text: label }) : h("a", { href: "#/run/" + r.id, text: label }));
-  });
-  const open = openVisit(run);
+  const crumbs = h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/", text: "Home" }));
+  path.slice(0, -1).forEach((r) => crumbs.append(h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("a", { href: "#/run/" + r.id, text: runName(r) })));
   const start = run.start ? wf?.starts.find((x) => x.name === run.start) : null;
-  const items = [
-    crumbs,
-    h("div", { class: "title-row" }, h("h1", { text: wf?.title ?? run.workflow }), chip(status)),
+  const subtitle = run.parent ? "Runs " + (wf?.title ?? run.workflow) : start?.description ? "Started: " + start.description : null;
+  mounted.head.replaceChildren(
+    ...[crumbs,
     h(
-      "p",
-      { class: "meta" },
-      open ? h("span", {}, "Now at ", h("b", { text: open.title })) : status === "finished" ? h("span", { text: "Finished" }) : null,
-      start ? h("span", { text: "started " + (start.description ? "· " + start.description : "at " + start.name) }) : null,
-      run.visits[0] ? time(run.visits[0].started, "began ") : null,
-      h("a", { href: workflowHref(run.workflow), text: "Read the workflow" }),
-      h("span", { class: "mono faint", title: run.id, text: shortId(run.id) }),
-    ),
-  ];
-  if (open?.waiting) items.push(visitView.waitBanner(open));
-  // A parent waits on work inside the workflows it called: say where and why,
-  // and offer the review action right here so nobody has to find the node.
-  else
-    for (const { kid, visit } of waitingBelow(run).slice(0, 3))
-      items.push(visitView.waitBanner(visit, h("a", { href: visitHref(kid.id, visit.n), text: (sess.workflows[kid.workflow]?.title ?? kid.workflow) + " › " + visit.title })));
-  if (sess.blocked && ["active", "blocked"].includes(status) && run.status !== "finished")
-    items.push(
+      "div",
+      { class: "title-row" },
+      h("h1", { text: runName(run) }),
+      chip(status),
+      h("span", { class: "grow" }),
       h(
-        "p",
-        { class: "banner blocked" },
-        h("b", { text: "Blocked · " }),
-        sess.blocked === "check"
-          ? "An automatic check could not report an outcome. The next advance retries it."
-          : sess.blocked === "limit"
-            ? "Automatic advance paused at its work limit. The next advance continues."
-            : sess.blocked === "handoff"
-              ? "A workflow edit replaced assigned work. The previous worker must check in or hand it off."
-              : "The run could not advance automatically.",
+        "span",
+        { class: "head-meta" },
+        run.visits[0] ? time(run.visits[0].started, "began ") : null,
+        h("a", { href: workflowHref(run.workflow), class: "quiet-link", title: "Open the definition of " + (wf?.title ?? run.workflow) }, icon("doc"), h("span", { text: "Definition" })),
+      ),
+    ),
+    subtitle ? h("p", { class: "subtitle", text: subtitle }) : null].filter(Boolean),
+  );
+  document.title = runName(run) + " · " + STATUS_LABEL[status] + " · overmAInd";
+}
+
+/** The focal card of a run page: where the work is and what it needs. */
+function renderNow() {
+  if (!mounted?.now) return;
+  const sess = state.session;
+  const run = runById(sess.focus);
+  const status = statusOf(run);
+  const items = frontier(sess, run);
+  const el = mounted.now;
+  if (!items.length) {
+    const last = liveVisits(run).at(-1);
+    const thumb = latestThumb(sess, run);
+    el.className = "now " + (status === "finished" ? "finished" : "idle");
+    el.replaceChildren(
+      h(
+        "div",
+        { class: "now-card" },
+        thumb ? h("a", { class: "now-thumb", href: thumb.href, "aria-label": "Open " + thumb.label }, thumbImg(thumb.url, thumb.label)) : null,
+        h(
+          "div",
+          { class: "now-body" },
+          h("p", { class: "now-state" }, h("span", { class: "now-dot " + status, "aria-hidden": "true" }), h("span", { text: status === "finished" ? "Finished" : STATUS_LABEL[status] ?? status }), last?.ended ? time(last.ended, " · ") : null),
+          h("h2", { text: status === "finished" ? (thumb ? thumb.label : "All steps are done") : "No step is open" }),
+        ),
+        thumb ? h("a", { class: "btn", href: thumb.href }, h("span", { text: "Open result" }), icon("next")) : null,
       ),
     );
-  mounted.head.replaceChildren(...items.filter(Boolean));
-  document.title = (wf?.title ?? "Run") + " · " + STATUS_LABEL[status] + " · overmAInd";
+    return;
+  }
+  const [first, ...rest] = items;
+  el.className = "now " + first.status;
+  el.replaceChildren(...[nowCard(first, run, true), rest.length ? disclose("now-more:" + run.id, "Also open · " + rest.length, h("div", { class: "now-rest" }, rest.map((f) => nowCard(f, run, false))), { cls: "now-more" }) : null].filter(Boolean));
 }
 
-function waitingBelow(run) {
-  const found = [];
-  const visit = (parent) => {
-    for (const kid of state.session.runs.filter((r) => r.parent === parent.id)) {
-      const open = openVisit(kid);
-      if (open?.waiting) found.push({ kid, visit: open });
-      else visit(kid);
-    }
-  };
-  visit(run);
-  return found;
-}
-
-function kidLinks(ids) {
-  return ids.map((id, i) => {
-    const kid = runById(id);
-    if (!kid) return null;
-    return h("a", { class: "run-link", href: "#/run/" + id, onclick: (e) => e.stopPropagation() }, chip(kid.status), h("span", { text: (state.session.workflows[kid.workflow]?.title ?? kid.workflow) + (ids.length > 1 ? " #" + (i + 1) : "") }));
-  });
-}
-
-function visitItem(v, wf, run, compact) {
-  const current = v === openVisit(run);
-  const open = () => (location.hash = visitHref(run.id, v.n));
-  const attempt = visitView.attemptNumber(run, v);
+function nowCard(f, focus, big) {
+  const sess = state.session;
+  const title = f.run.id === focus.id ? f.visit.title : runName(f.run);
+  const href = visitHref(f.run.id, f.visit.n);
+  const thumb = f.visit.thumbnail?.url ? { url: f.visit.thumbnail.url, label: f.visit.thumbnail.label } : big ? latestThumb(sess, f.run) : null;
+  const action = f.status === "waiting" ? visitView.actionButton(f.visit.waiting.action) : null;
+  const label = f.status === "waiting" ? "Waiting" : f.status === "blocked" ? "Blocked" : "In progress";
+  const why = f.status === "waiting" ? f.visit.waiting.reason : f.status === "blocked" ? blockedText(sess.blocked) : f.visit.owner ? "With " + f.visit.owner : null;
   return h(
-    "li",
-    {
-      class: ["visit", current ? "current" : "", current && v.waiting ? "waiting" : "", v.superseded ? "superseded" : ""].join(" "),
-      tabindex: "0",
-      role: "link",
-      "data-visit": v.n,
-      "aria-label": (compact ? "" : v.title + ", ") + (attempt ? "attempt " + attempt : "replaced visit") + ", visit " + v.n + (v.attachmentCount ? ", " + plural(v.attachmentCount, "attachment") : ""),
-      onclick: (e) => !e.target.closest("a, button") && open(),
-      onkeydown: (e) => e.target === e.currentTarget && e.key === "Enter" && open(),
-    },
-    h("span", { class: "n", text: "#" + v.n }),
+    "div",
+    { class: "now-card " + f.status + (big ? " big" : "") },
+    big && thumb ? h("a", { class: "now-thumb", href, tabindex: "-1", "aria-hidden": "true" }, thumbImg(thumb.url, thumb.label ?? "")) : null,
     h(
       "div",
-      { class: "what" },
-      compact ? null : h("b", { text: v.title }),
-      attempt && attempt > 1 ? h("span", { class: "att", text: "attempt " + attempt }) : null,
-      current ? chip(v.waiting ? "waiting" : run.status === "blocked" ? "blocked" : "active", v.waiting ? "Waiting" : "Now") : null,
-      v.superseded ? chip("superseded") : null,
-      h("span", { class: "grow" }),
-      clip(v.attachmentCount ?? 0),
+      { class: "now-body" },
+      h("p", { class: "now-state" }, h("span", { class: "now-dot " + f.status, "aria-hidden": "true" }), h("span", { text: label }), h("span", { class: "now-time" }, " · ", f.status === "waiting" ? time(f.visit.waiting.since) : ["for ", forTime(f.visit.started)])),
+      h("h2", {}, h("a", { href, text: title })),
+      why ? h("p", { class: "now-why", text: why }) : null,
     ),
-    v.ended
-      ? h("div", { class: "route" }, v.outcome ? h("span", { class: "outcome", text: v.outcome }) : null, h("span", { class: "arrow", text: "→" }), h("span", { text: stepTitle(wf, v.next) }))
-      : h("div", { class: "route", text: v.children.length ? "Following called runs" : current ? "In progress" : "Open" }),
-    h(
-      "div",
-      { class: "when" },
-      time(v.started),
-      " · ",
-      (v.ended ? "took " : "open ") + span(v.started, v.ended),
-      v.owner ? " · " + v.owner : "",
-      v.waits && !v.waiting ? " · waited " + plural(v.waits, "time") : "",
-      v.checkFailures ? " · check failed " + plural(v.checkFailures, "time") : "",
-    ),
-    v.waiting ? h("div", { class: "reason" }, h("span", { text: v.waiting.reason }), visitView.actionButton(v.waiting.action)) : null,
-    v.children.length ? h("div", { class: "links" }, kidLinks(v.children)) : null,
-    compact ? visitView.rowDescriptions(run, v) : null,
+    h("div", { class: "now-act" }, action, h("a", { class: action ? "btn ghost" : "btn", href }, h("span", { text: action ? "Details" : "Open" }), icon("next"))),
   );
 }
 
-function activity(run, wf) {
+// "for 3m" reads better than "for 3m ago".
+function forTime(iso) {
+  return h("time", { datetime: iso, title: new Date(iso).toLocaleString(), text: span(iso) });
+}
+
+function historyRows(run, wf, limit) {
   const visits = [...run.visits].reverse().filter((v) => state.showSuperseded || !v.superseded);
+  const shown = limit ? visits.slice(0, limit) : visits;
+  const open = openVisit(run);
+  return h(
+    "ol",
+    { class: "timeline" },
+    shown.map((v) => {
+      const current = v === open;
+      const attempt = visitView.attemptNumber(run, v);
+      const st = current ? (v.waiting ? "waiting" : statusOf(run) === "blocked" ? "blocked" : "active") : v.superseded ? "superseded" : "done";
+      const kids = v.children.map(runById).filter(Boolean);
+      // The title link stretches over the row; child chips sit above it.
+      return h(
+        "li",
+        { class: "tl " + st, "data-visit": v.n },
+        h("span", { class: "tl-dot", "aria-hidden": "true" }),
+        h(
+          "div",
+          { class: "tl-main" },
+          h(
+            "div",
+            { class: "tl-top" },
+            h("a", { class: "tl-link", href: visitHref(run.id, v.n), "aria-label": v.title + (attempt > 1 ? ", attempt " + attempt : "") + (v.outcome ? ", " + v.outcome : "") + (current ? ", " + (st === "active" ? "in progress" : st) : "") }, h("b", { text: v.title })),
+            attempt > 1 ? h("span", { class: "tl-att", text: "×" + attempt }) : null,
+            v.superseded ? h("span", { class: "tl-att", text: "replaced" }) : null,
+            h("span", { class: "grow" }),
+            v.attachmentCount ? h("span", { class: "tl-clip", title: plural(v.attachmentCount, "attachment") }, icon("clip"), String(v.attachmentCount)) : null,
+            time(v.started),
+          ),
+          v.ended
+            ? h("div", { class: "tl-route" }, v.outcome && v.outcome !== "done" ? h("span", { class: "outcome", text: v.outcome }) : null, h("span", { class: "arrow", text: "→ " + stepTitle(wf, v.next) }))
+            : current
+              ? h("div", { class: "tl-route is-live", text: v.waiting ? v.waiting.reason : st === "blocked" ? "Blocked" : kids.length ? childrenLine(v) : "In progress" })
+              : null,
+          kids.length ? h("div", { class: "tl-kids" }, kids.map((k) => h("a", { class: "kid-chip " + k.status, href: "#/run/" + k.id, title: runName(k) + " · " + STATUS_LABEL[k.status] }, h("span", { class: "now-dot " + k.status, "aria-hidden": "true" }), h("span", { text: shortChildName(k, v) })))) : null,
+        ),
+      );
+    }),
+  );
+}
+
+/**
+ * Inside its calling visit, a child needs only its branch or item; a lone
+ * child is named by where it is.
+ */
+function shortChildName(kid, v) {
+  const name = runName(kid);
+  if (name.startsWith(v.title + " · ")) return name.slice(v.title.length + 3);
+  if (name !== v.title) return name;
+  const deep = isLive(kid) ? frontier(state.session, kid)[0] : null;
+  return deep ? deep.visit.title : STATUS_LABEL[kid.status] ?? kid.status;
+}
+
+/** One line for a call or fork visit that is following its children. */
+function childrenLine(v) {
+  const kids = v.children.map(runById).filter(Boolean);
+  if (kids.length === 1 && isLive(kids[0])) {
+    const deep = frontier(state.session, kids[0])[0];
+    if (deep) return (deep.status === "waiting" ? "Waiting at " : deep.status === "blocked" ? "Blocked at " : "At ") + deep.visit.title;
+  }
+  const waiting = kids.flatMap((k) => (isLive(k) ? frontier(state.session, k) : [])).filter((f) => f.status === "waiting").length;
+  if (waiting) return plural(waiting, "step") + " waiting";
+  return kids.filter((k) => k.status === "finished").length + " of " + kids.length + " returned";
+}
+
+function historyBlock(run, wf, { compact }) {
+  const total = run.visits.filter((v) => state.showSuperseded || !v.superseded).length;
   const hidden = run.visits.filter((v) => v.superseded).length;
-  const kids = state.session.runs.filter((r) => r.parent === run.id && (state.showSuperseded || r.status !== "superseded"));
+  const limit = compact && !state.historyAll ? 6 : 0;
   return [
-    h("h2", { class: "section-label", text: "Visits · newest first" }),
-    visits.length ? h("ol", { class: "visits" }, visits.map((v) => visitItem(v, wf, run, false))) : h("p", { class: "hint", text: "No visits yet." }),
-    hidden
-      ? h("button", {
-          type: "button",
-          class: "link-button",
-          text: state.showSuperseded ? "Hide replaced visits" : "Show " + plural(hidden, "replaced visit"),
-          onclick: () => {
-            state.showSuperseded = !state.showSuperseded;
-            render();
-          },
-        })
-      : null,
-    kids.length ? [h("h2", { class: "section-label", text: "Called runs" }), h("div", { class: "links column" }, kidLinks(kids.map((k) => k.id)))] : null,
+    h("h2", { class: "label", text: "History" }),
+    total ? historyRows(run, wf, limit) : h("p", { class: "hint", text: "No steps yet." }),
+    h(
+      "div",
+      { class: "tl-foot" },
+      limit && total > limit ? h("button", { type: "button", class: "link-button", text: "Show all " + total, onclick: () => ((state.historyAll = true), renderSide(), renderHistory()) }) : null,
+      hidden
+        ? h("button", {
+            type: "button",
+            class: "link-button quiet",
+            text: state.showSuperseded ? "Hide replaced" : "Show " + plural(hidden, "replaced visit"),
+            onclick: () => {
+              state.showSuperseded = !state.showSuperseded;
+              render();
+            },
+          })
+        : null,
+    ),
   ];
 }
 
-function renderActivity(run, wf) {
-  mounted.activity.replaceChildren(...activity(run, wf).flat().filter(Boolean));
+function renderHistory() {
+  if (!mounted?.history || !narrow()) return;
+  const run = runById(state.session.focus);
+  mounted.history.replaceChildren(...historyBlock(run, state.session.workflows[run.workflow], { compact: false }).flat().filter(Boolean));
 }
 
-// ---------- inspector ----------
+// ---------- side panel (inspector) ----------
 
 function selectOverview() {
   state.selected = null;
-  mounted.overview = true;
-  renderInspector();
+  if (mounted) mounted.overview = true;
+  renderSide("forward");
   drawDiagram();
   if (narrow()) openSheet();
 }
 
 function select(id) {
+  const was = state.selected;
   state.selected = id;
-  renderInspector();
+  renderSide(was === id ? null : "forward");
   drawDiagram();
   if (narrow()) openSheet();
 }
 
 function clearSelection() {
   if (mounted) mounted.overview = false;
+  const was = state.selected;
   state.selected = null;
   closeSheet();
-  renderInspector();
+  renderSide("back");
   drawDiagram();
+  if (was && !narrow()) mounted?.canvas.querySelector('[data-node="' + CSS.escape(was) + '"]')?.focus({ preventScroll: true });
 }
 
 function subject() {
-  if (!mounted || mounted.kind === "visit") return null;
+  if (!mounted || mounted.kind === "visit" || mounted.kind === "home") return null;
   if (mounted.kind === "workflow") {
     const wf = state.definition;
     return wf && !wf.error ? { key: "wf:" + wf.file, wf, run: null } : null;
@@ -836,7 +1015,9 @@ function stepPanel(wf, id, run) {
   const from = wf.edges.filter((e) => e.to === id);
   const calls = step.kind === "call" && step.call ? [{ name: null, call: step.call }] : step.forks.filter((f) => f.call);
   const seen = run ? run.visits.filter((v) => v.step === id && (!v.superseded || state.showSuperseded)) : [];
-  const instructions = full?.instructions?.length ? prose(full.instructions) : step.summary ? h("div", { class: "prose" }, h("p", { text: step.summary })) : null;
+  const latest = run ? liveVisits(run).filter((v) => v.step === id).at(-1) : null;
+  const thumbV = run ? [...liveVisits(run)].reverse().find((v) => v.step === id && v.thumbnail?.url) : null;
+  const instructions = full?.instructions?.length ? prose(full.instructions) : null;
   const fallback =
     step.kind === "check"
       ? "The CLI runs a project command here and follows the outcome it reports. Read the command in the Markdown or with overmaind show."
@@ -844,13 +1025,14 @@ function stepPanel(wf, id, run) {
         ? "The called workflow runs as its own run. Its outputs become this step's result."
         : step.kind === "fork"
           ? "Each branch runs its workflow as its own run. Their outputs are joined by branch name."
-          : "No instructions.";
+          : null;
+  const target = thumbV ? (thumbV.thumbnail.from && typeof thumbV.thumbnail.from.run === "string" ? thumbV.thumbnail.from : { run: run.id, n: thumbV.n }) : null;
   return [
-    h("div", { class: "panel-head" }, h("div", { class: "kind k-" + step.kind }, icon(step.kind), h("span", { text: kindLabel(step) })), h("h2", { text: step.title })),
-    run ? visitView.openAttemptButton(run, id) : null,
-    calls.length ? h("div", { class: "links" }, calls.map((c) => workflowLink(c.call, (c.name ? c.name + " · " : "") + calledTitle(c.call) + (step.start ? " · start " + step.start : "")))) : null,
-    instructions ?? h("p", { class: "hint", text: fallback }),
-    h("h3", { class: "section-label", text: routes.length > 1 ? "Where each result goes" : "Then" }),
+    h("div", { class: "panel-head" }, h("p", { class: "kind k-" + step.kind }, icon(step.kind), h("span", { text: kindLabel(step) })), h("h2", { text: step.title })),
+    thumbV ? h("a", { class: "panel-preview", href: visitHref(target.run, target.n), "aria-label": "Open " + (thumbV.thumbnail.label || "attachment") }, thumbImg(thumbV.thumbnail.url), h("span", { class: "pp-cap", text: thumbV.thumbnail.label || "Latest result" })) : null,
+    latest ? h("a", { class: "btn primary wide", href: visitHref(run.id, latest.n) }, h("span", { text: seen.filter((v) => !v.superseded).length > 1 ? "Open latest attempt" : latest.ended ? "Open this step's result" : "Open the current attempt" }), icon("next")) : null,
+    step.summary ? h("p", { class: "panel-sum" }, ...plainCode(step.summary)) : fallback ? h("p", { class: "panel-sum hint", text: fallback }) : null,
+    h("h3", { class: "label", text: routes.length > 1 ? "Outcomes" : "Then" }),
     h(
       "ul",
       { class: "route-list" },
@@ -858,45 +1040,45 @@ function stepPanel(wf, id, run) {
         h(
           "li",
           {},
-          r.outcomes.length ? h("span", { class: "outcome", text: r.outcomes.join(", ") }) : null,
-          r.note ? h("span", { class: "note" }, ...plainCode(r.note)) : null,
           h(
-            "span",
-            { class: "dest" },
-            h("span", { class: "arrow", text: r.loop ? "↩" : "→" }),
-            r.to === END ? h("span", { text: "End" }) : h("button", { type: "button", class: "link-button", text: stepTitle(wf, r.to), onclick: () => select(r.to) }),
+            "div",
+            { class: "route-row" },
+            r.outcomes.length ? h("span", { class: "outcome", text: r.outcomes.join(", ") }) : null,
+            h("span", { class: "arrow", "aria-hidden": "true" }, icon(r.loop ? "loop" : "arrow")),
+            r.to === END ? h("span", { class: "dest end", text: "End" }) : h("button", { type: "button", class: "dest link-button", text: stepTitle(wf, r.to), onclick: () => select(r.to) }),
           ),
+          r.note ? h("p", { class: "note" }, ...plainCode(r.note)) : null,
         ),
       ),
     ),
+    calls.length ? [h("h3", { class: "label", text: step.kind === "fork" ? "Branches" : "Runs" }), h("div", { class: "links" }, calls.map((c) => workflowLink(c.call, (c.name ? c.name + " · " : "") + calledTitle(c.call) + (step.start ? " · " + step.start : ""))))] : null,
+    run && seen.length > 0
+      ? [h("h3", { class: "label", text: seen.length > 1 ? plural(seen.length, "attempt") : "Attempt" }), historyRows({ ...run, visits: seen }, wf, 0)]
+      : run
+        ? h("p", { class: "hint", text: "Not reached in this run." })
+        : null,
+    instructions ? disclose("instr:" + id, "Instructions", instructions, { open: false }) : null,
     from.length
-      ? [
-          h("h3", { class: "section-label", text: "Arrives from" }),
+      ? disclose(
+          "from:" + id,
+          "Arrives from",
           h(
-            "p",
-            { class: "arrivals" },
-            from.map((e, i) => [
-              i ? ", " : null,
+            "div",
+            { class: "links" },
+            from.map((e) =>
               isStart(e.from)
-                ? h("span", { text: "start" + (e.from.includes(":") ? " " + e.from.split(":")[1] : "") })
-                : h("button", { type: "button", class: "link-button", text: stepTitle(wf, e.from) + (e.outcomes.length ? " (" + e.outcomes.join(", ") + ")" : "") , onclick: () => select(e.from) }),
-            ]),
+                ? h("span", { class: "pill-link static", text: "Start" + (e.from.includes(":") ? " · " + e.from.split(":")[1] : "") })
+                : h("button", { type: "button", class: "pill-link", text: stepTitle(wf, e.from) + (e.outcomes.length ? " · " + e.outcomes.join(", ") : ""), onclick: () => select(e.from) }),
+            ),
           ),
-        ]
+        )
       : null,
-    run
-      ? [
-          h("h3", { class: "section-label", text: seen.length ? "Attempts · newest first" : "Not visited in this run" }),
-          seen.length ? h("ol", { class: "visits" }, [...seen].reverse().map((v) => visitItem(v, wf, run, true))) : null,
-        ]
-      : null,
-    h(
-      "details",
-      { class: "tech" },
-      h("summary", { text: "Technical details" }),
+    disclose(
+      "tech:" + id,
+      "Technical details",
       h(
         "dl",
-        {},
+        { class: "facts" },
         h("dt", { text: "Step ID" }),
         h("dd", { class: "mono", text: step.id }),
         full?.shared ? [h("dt", { text: "Reusable step" }), h("dd", { class: "mono", text: full.shared })] : null,
@@ -907,6 +1089,7 @@ function stepPanel(wf, id, run) {
         h("dt", { text: "Outcomes" }),
         h("dd", { class: "mono", text: step.outcomes.join(", ") }),
       ),
+      { cls: "tech" },
     ),
   ];
 }
@@ -916,76 +1099,107 @@ function startPanel(wf, id) {
   const start = wf.starts.find((x) => x.name === name);
   if (!start) return null;
   const def = mounted.kind === "workflow" ? state.definition : { ...wf, name: null };
-  return [startDetails(def, start, true)];
+  return [h("div", { class: "panel-head" }, h("p", { class: "kind k-start" }, icon("start"), h("span", { text: "Start" })), h("h2", { text: start.description ?? start.name ?? "Start" })), startCard(def, start, true)];
 }
 
-function inspectorContent() {
+function sideContent() {
   const subj = subject();
   if (!subj) return [];
   const { wf, run } = subj;
   if (!wf) return [h("p", { class: "hint", text: "This run's workflow definition is unavailable." })];
   if (state.selected) {
     const body = isStart(state.selected) ? startPanel(wf, state.selected) : state.selected === END ? null : stepPanel(wf, state.selected, run);
-    if (body)
-      return [
-        h("button", { type: "button", class: "back-link", onclick: clearSelection }, icon("back"), h("span", { text: run ? "Run activity" : "Back to workflow" })),
-        ...body.flat().filter(Boolean),
-      ];
+    if (body) return [h("button", { type: "button", class: "back-link", onclick: clearSelection }, icon("back"), h("span", { text: run ? "History" : "Overview" })), ...body.flat(Infinity).filter(Boolean)];
   }
-  if (run) return activity(run, wf).flat().filter(Boolean);
+  if (run) return historyBlock(run, wf, { compact: true }).flat().filter(Boolean);
   return workflowOverview(state.definition).flat(Infinity).filter(Boolean);
 }
 
-function renderInspector() {
-  if (!mounted || mounted.kind === "visit") return;
+/** Render the inspector; `dir` animates a change of subject. */
+function renderSide(dir = null) {
+  if (!mounted || mounted.kind === "visit" || mounted.kind === "home") return;
   const exposed = !!(state.selected || mounted.overview);
-  mounted.inspector.parentElement.classList.toggle("diagram-only", mounted.kind === "workflow" && !exposed);
-  if (mounted.kind === "workflow" && !exposed) {
-    mounted.inspector.replaceChildren();
-    return;
-  }
-  const content = inspectorContent();
-  if (mounted.kind === "workflow" && !state.selected && !narrow()) {
-    content.unshift(h("button", { type: "button", class: "back-link", text: "Back to workflow", onclick: clearSelection }));
-  }
+  const content = sideContent();
+  const panel = h("div", { class: "panel" + (dir ? " enter-" + dir : "") }, ...content);
   if (narrow()) {
-    mounted.inspector.replaceChildren();
+    mounted.side.replaceChildren();
     if (exposed) {
       const row = sheetBody.contains(document.activeElement) ? document.activeElement.dataset?.visit : null;
-      sheetBody.replaceChildren(...content);
+      const top = sheetBody.scrollTop;
+      sheetBody.replaceChildren(panel);
+      if (!dir) sheetBody.scrollTop = top;
+      sheetTitle.textContent = state.selected ? "Step" : mounted.kind === "run" ? "History" : "Overview";
       if (row) sheetBody.querySelector('[data-visit="' + row + '"]')?.focus({ preventScroll: true });
     }
     return;
   }
-  const top = mounted.inspector.scrollTop;
-  const row = mounted.inspector.contains(document.activeElement) ? document.activeElement.dataset?.visit : null;
-  mounted.inspector.replaceChildren(...content);
-  if (!state.selected) mounted.inspector.scrollTop = top;
-  if (row) mounted.inspector.querySelector('[data-visit="' + row + '"]')?.focus({ preventScroll: true });
+  const top = mounted.side.scrollTop;
+  const row = mounted.side.contains(document.activeElement) ? document.activeElement.dataset?.visit : null;
+  mounted.side.replaceChildren(panel);
+  if (!dir) mounted.side.scrollTop = top;
+  else mounted.side.scrollTop = 0;
+  if (row) mounted.side.querySelector('[data-visit="' + row + '"]')?.focus({ preventScroll: true });
 }
 
-// Bottom sheet on narrow screens.
+// Bottom sheet on narrow screens. Closed, it is inert: nothing inside can
+// take focus or be read.
 const sheetBody = h("div", { class: "sheet-body" });
+const sheetTitle = h("h2", { class: "sr-only", id: "sheet-title" });
+const scrim = h("div", { class: "scrim", onclick: () => clearSelection() });
 const sheet = h(
-  "aside",
-  { class: "sheet", "aria-label": "Details", "aria-hidden": "true" },
-  h("div", { class: "sheet-bar" }, h("div", { class: "grab" }), h("button", { type: "button", class: "icon-button", "aria-label": "Close details", onclick: () => clearSelection() }, icon("close"))),
+  "div",
+  { class: "sheet", role: "dialog", "aria-modal": "false", "aria-labelledby": "sheet-title", inert: true },
+  h("div", { class: "sheet-bar" }, h("span", { class: "grab", "aria-hidden": "true" }), sheetTitle, h("button", { type: "button", class: "icon-button", "aria-label": "Close", onclick: () => clearSelection() }, icon("close"))),
   sheetBody,
 );
-document.body.append(sheet);
+document.body.append(scrim, sheet);
+let sheetReturn = null;
 function openSheet() {
+  const wasOpen = sheet.classList.contains("open");
   sheet.classList.add("open");
-  sheet.setAttribute("aria-hidden", "false");
-  sheetBody.scrollTop = 0;
+  scrim.classList.add("open");
+  sheet.inert = false;
+  if (!wasOpen) {
+    sheetReturn = document.activeElement;
+    sheetBody.scrollTop = 0;
+    requestAnimationFrame(() => sheet.querySelector(".sheet-body h2, .sheet-body button, .sheet-body a")?.focus({ preventScroll: true }));
+  }
 }
 function closeSheet() {
+  if (!sheet.classList.contains("open")) return;
   sheet.classList.remove("open");
-  sheet.setAttribute("aria-hidden", "true");
+  scrim.classList.remove("open");
+  sheet.inert = true;
+  if (sheetReturn?.isConnected) sheetReturn.focus({ preventScroll: true });
+  sheetReturn = null;
+}
+// Drag the grab bar down to dismiss.
+{
+  let y0 = null;
+  const bar = sheet.querySelector(".sheet-bar");
+  bar.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button")) return;
+    y0 = e.clientY;
+    bar.setPointerCapture(e.pointerId);
+  });
+  bar.addEventListener("pointermove", (e) => {
+    if (y0 === null) return;
+    sheet.style.translate = "0 " + Math.max(0, e.clientY - y0) + "px";
+  });
+  const end = (e) => {
+    if (y0 === null) return;
+    const dy = e.clientY - y0;
+    y0 = null;
+    sheet.style.translate = "";
+    if (dy > 80) clearSelection();
+  };
+  bar.addEventListener("pointerup", end);
+  bar.addEventListener("pointercancel", end);
 }
 
 // ---------- diagram ----------
 
-function runFacts(run, wf) {
+function runFacts(run) {
   const visits = liveVisits(run);
   const perStep = new Map();
   for (const v of visits) perStep.set(v.step, (perStep.get(v.step) ?? 0) + 1);
@@ -1005,66 +1219,23 @@ function runFacts(run, wf) {
 const NO_FACTS = { perStep: new Map(), edgeCounts: new Map(), latest: null, open: null, visits: [], startNode: null };
 
 function textLines(lines, x, y, lh, cls) {
-  return lines.map((line, i) => s("text", { class: cls, x, y: y + i * lh, text: line }));
+  return lines.map((line, i) => s("text", { class: cls, x, y: y + i * lh, text: line + " " }));
 }
 
-// The newest published thumbnail at the foot of a step card. It is its own
-// link to the visit that made it, separate from selecting the step.
-function nodeThumb(n, v, run, wf) {
-  const target = v.thumbnail.from && typeof v.thumbnail.from.run === "string" ? v.thumbnail.from : { run: run.id, n: v.n };
-  const t = visitView.thumb(v.thumbnail.url);
-  const y0 = n.h - 12 - THUMB.h;
-  const x0 = 12;
-  const attempt = visitView.attemptNumber(run, v);
-  const label = v.thumbnail.label || "Attachment";
-  const where = target.run === run.id ? "Attempt " + attempt : "From " + (calledRunTitle(target.run) ?? "a called run");
-  const open = (ev) => {
-    ev.stopPropagation();
-    ev.preventDefault();
-    location.hash = visitHref(target.run, target.n);
-  };
-  const g = s("g", {
-    class: "thumb",
-    role: "link",
-    tabindex: "0",
-    "aria-label": "Open " + label + ", " + where.toLowerCase(),
-    onclick: open,
-    onkeydown: (ev) => (ev.key === "Enter" || ev.key === " ") && open(ev),
-  });
-  g.append(s("rect", { class: "thumb-row", x: x0 - 4, y: y0 - 4, width: n.w - 2 * x0 + 8, height: THUMB.h + 8, rx: 9 }));
-  g.append(s("rect", { class: "thumb-bg" + (t.status === "loading" ? " loading" : ""), x: x0, y: y0, width: THUMB.w, height: THUMB.h, rx: 6 }));
-  if (t.status === "ok") g.append(s("image", { href: t.data, x: x0 + 1, y: y0 + 1, width: THUMB.w - 2, height: THUMB.h - 2, preserveAspectRatio: "xMidYMid meet", class: "thumb-img" }));
-  else if (t.status === "error") g.append(s("text", { class: "thumb-missing", x: x0 + THUMB.w / 2, y: y0 + THUMB.h / 2 + 4, "text-anchor": "middle", text: "Unavailable" }));
-  g.append(s("rect", { class: "thumb-frame", x: x0, y: y0, width: THUMB.w, height: THUMB.h, rx: 6 }));
-  const tx = x0 + THUMB.w + 10;
-  const chars = Math.max(8, Math.floor((n.w - tx - 12) / 7));
-  const lines = wrapText(label, chars, 2);
-  lines.forEach((line, i) => g.append(s("text", { class: "thumb-label", x: tx, y: y0 + 17 + i * 16, text: line })));
-  g.append(s("text", { class: "thumb-open", x: tx, y: y0 + 17 + lines.length * 16 + 4, text: where + " · Open ›" }));
-  return g;
-}
-
-function calledRunTitle(id) {
-  const r = runById(id);
-  return r ? state.session.workflows[r.workflow]?.title ?? null : null;
-}
-
-function wrapText(text, chars, max) {
-  const words = String(text).split(/\s+/).filter(Boolean);
-  const lines = [];
-  let line = "";
-  for (const w of words) {
-    if (line && (line + " " + w).length > chars) {
-      lines.push(line);
-      line = w;
-    } else line = line ? line + " " + w : w;
-  }
-  if (line) lines.push(line);
-  if (lines.length > max) {
-    lines.length = max;
-    lines[max - 1] = lines[max - 1].slice(0, chars - 1) + "…";
-  }
-  return lines.map((l) => (l.length > chars ? l.slice(0, chars - 1) + "…" : l));
+/** One line on the current card: what it is doing or waiting for. */
+function nodeStatus(run, facts) {
+  const map = new Map();
+  if (!run || !facts.open) return map;
+  const v = facts.open;
+  const sess = state.session;
+  const kids = v.children.map(runById).filter(Boolean);
+  let line;
+  if (v.waiting) line = "Waiting · " + v.waiting.reason;
+  else if (statusOf(run) === "blocked") line = "Blocked";
+  else if (kids.length) line = childrenLine(v);
+  else line = "In progress";
+  map.set(v.step, line);
+  return map;
 }
 
 function drawDiagram() {
@@ -1073,24 +1244,22 @@ function drawDiagram() {
   const { run, wf } = subj;
   const canvas = mounted.canvas;
   if (!wf) {
-    canvas.replaceChildren(h("p", { class: "notice", text: "This run's workflow definition is unavailable." }));
+    canvas.replaceChildren(notice("Definition unavailable", "This run's workflow definition is unavailable."));
     return;
   }
-  const width = canvas.clientWidth || window.innerWidth;
+  const width = mounted.board.clientWidth || window.innerWidth;
   const compact = width < 560;
-  const facts = run ? runFacts(run, wf) : NO_FACTS;
-  // Per step: the latest attempt's attachment count, and the newest
-  // published thumbnail with the visit it opens.
-  const latestOf = new Map();
+  const facts = run ? runFacts(run) : NO_FACTS;
+  // Per step: the newest published thumbnail with the visit it opens.
   const thumbOf = new Map();
-  for (const v of facts.visits) {
-    latestOf.set(v.step, v);
-    if (v.thumbnail?.url) thumbOf.set(v.step, v);
-  }
-  const L = layoutWorkflow(wf, { width: Math.max(300, width - 8), compact, called: calledTitle, media: new Set(thumbOf.keys()) });
-  const status = run ? statusOf(run) : null;
-  const previous = (run && state.counts.get(run.id)) ?? new Map();
+  for (const v of facts.visits) if (v.thumbnail?.url) thumbOf.set(v.step, v);
+  const status = nodeStatus(run, facts);
+  const waitingBelow = run ? frontier(state.session, run).some((f) => f.run !== run && f.status === "waiting") : false;
+  const L = layoutWorkflow(wf, { width: Math.max(300, width - 16), compact, media: new Set(thumbOf.keys()), status });
+  const runStatus = run ? statusOf(run) : null;
+  const previous = (run && state.counts.get(run.id)) ?? null;
   if (run) state.counts.set(run.id, facts.perStep);
+  const first = !canvas.firstChild;
   const sel = state.selected;
   const related = new Set();
   if (sel) {
@@ -1108,7 +1277,7 @@ function drawDiagram() {
     viewBox: "0 0 " + L.width + " " + L.height,
     role: "group",
     "aria-label": wf.title + " diagram",
-    class: "graph" + (sel ? " has-selection" : ""),
+    class: "graph" + (sel ? " has-selection" : "") + (run ? " run-mode" : " def-mode") + (first ? " intro" : ""),
   });
   svg.append(
     s(
@@ -1117,8 +1286,8 @@ function drawDiagram() {
       ["base", "hot", "taken", "latest"].map((k) =>
         s(
           "marker",
-          { id: "arrow-" + k, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 6.5, markerHeight: 6.5, orient: "auto-start-reverse", markerUnits: "userSpaceOnUse" },
-          s("path", { d: "M0,1 L10,5 L0,9 z", class: "arrowhead " + k }),
+          { id: "arrow-" + k, viewBox: "0 0 10 10", refX: 8.5, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse", markerUnits: "userSpaceOnUse" },
+          s("path", { d: "M1,1.5 L8.5,5 L1,8.5", class: "arrowhead " + k }),
         ),
       ),
     ),
@@ -1132,9 +1301,10 @@ function drawDiagram() {
     const hot = sel && (e.from === sel || e.to === sel);
     const cls = ["route", "r-" + e.cls, e.loop ? "loop" : "", count ? "taken" : "", latest ? "latest" : "", hot ? "hot" : ""].join(" ");
     const marker = latest ? "latest" : hot ? "hot" : count ? "taken" : "base";
-    const g = s("g", { class: cls, "data-from": e.from, "data-to": e.to });
-    g.append(s("path", { d: pathOf(e.points), "marker-end": "url(#arrow-" + marker + ")" }));
-    if (e.dot) g.append(s("circle", { class: "joint", cx: e.dot.x, cy: e.dot.y, r: 2.2 }));
+    const g = s("g", { class: cls });
+    g.append(s("path", { d: pathOf(e.points, 9), "marker-end": "url(#arrow-" + marker + ")" }));
+    if (latest) g.append(s("path", { class: "flow", d: pathOf(e.points, 9) }));
+    if (e.dot) g.append(s("circle", { class: "joint", cx: e.dot.x, cy: e.dot.y, r: 2.4 }));
     const fromTitle = isStart(e.from) ? "Start" : stepTitle(wf, e.from);
     g.append(s("title", { text: fromTitle + " → " + stepTitle(wf, e.to) + (e.outcomes.length ? " when " + e.outcomes.join(" or ") : "") + (count ? " · taken " + plural(count, "time") : "") }));
     routeLayer.append(g);
@@ -1145,37 +1315,41 @@ function drawDiagram() {
   }
 
   const nodeLayer = s("g", { class: "nodes" });
+  let order = 0;
   for (const n of L.nodes) {
     const dim = sel && !related.has(n.id);
+    const delay = Math.min(order++, 14) * 24;
     if (n.role === "start") {
       const reached = run && facts.startNode === n.id;
       const notTaken = run && !reached;
-      const g = s("g", {
-        class: "start" + (n.name === null ? " implicit" : "") + (reached ? " reached" : "") + (notTaken ? " not-taken" : "") + (sel === n.id ? " selected" : "") + (dim ? " dim" : ""),
-        transform: "translate(" + n.x + "," + n.y + ")",
-        tabindex: n.name === null ? undefined : "0",
-        role: n.name === null ? undefined : "button",
-        "aria-label": n.name === null ? undefined : "Start " + n.name,
-        onclick: n.name === null ? undefined : () => select(n.id),
-        onkeydown: n.name === null ? undefined : (ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), select(n.id)),
-      });
       if (n.name === null) {
-        g.append(s("circle", { cx: n.w / 2, cy: n.h / 2, r: 6 }), s("text", { class: "start-text", x: n.w + 6, y: n.h / 2 + 4, text: "Start" + (n.inputs.length ? " · needs " + n.inputs.map((i) => i.name).join(", ") : "") }));
-      } else {
-        g.append(
-          s("rect", { class: "box", width: n.w, height: n.h, rx: 10 }),
-          s("svg", { x: 10, y: 9, width: 13, height: 13, viewBox: "0 0 24 24", class: "kind-icon k-start" }, s("path", { d: ICONS.start })),
-          s("text", { class: "eyebrow", x: 28, y: 20, text: "START · " + n.name.toUpperCase() }),
-          ...textLines(n.title, 12, 40, 17, "start-title"),
-          s("text", { class: "needs", x: 12, y: 40 + n.title.length * 17 + 2, text: n.needs[0] }),
+        nodeLayer.append(
+          s("g", { class: "start implicit" + (dim ? " dim" : ""), transform: "translate(" + n.x + "," + n.y + ")" }, s("circle", { cx: n.w / 2, cy: n.h / 2, r: 5 }), s("text", { class: "start-text", x: n.w + 7, y: n.h / 2 + 4, text: "Start" })),
         );
-        if (reached) g.append(s("text", { class: "taken-tag", x: n.w - 10, y: 20, "text-anchor": "end", text: "this run" }));
+        continue;
       }
+      const g = s("g", {
+        class: "start cell" + (reached ? " reached" : "") + (notTaken ? " not-taken" : "") + (sel === n.id ? " selected" : "") + (dim ? " dim" : ""),
+        transform: "translate(" + n.x + "," + n.y + ")",
+        tabindex: "0",
+        role: "button",
+        "data-node": n.id,
+        "aria-label": n.title.join(" "),
+        "aria-description": "Start " + n.name + (reached ? ", used by this run" : ""),
+        onclick: () => select(n.id),
+        onkeydown: (ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), select(n.id)),
+      });
+      g.style.setProperty("--d", delay + "ms");
+      g.append(
+        s("rect", { class: "box", width: n.w, height: n.h, rx: n.h / 2 > 16 ? 14 : n.h / 2 }),
+        s("svg", { x: 12, y: n.h / 2 - 7, width: 14, height: 14, viewBox: "0 0 24 24", class: "kind-icon" }, s("path", { d: "M8 5.5v13l10.5-6.5z" })),
+        ...textLines(n.title, 32, n.h / 2 + 5 - ((n.title.length - 1) * 17) / 2, 17, "start-title"),
+      );
       nodeLayer.append(g);
       continue;
     }
     if (n.role === "end") {
-      const reached = run && run.status === "finished";
+      const reached = run && runStatus === "finished";
       nodeLayer.append(
         s(
           "g",
@@ -1189,121 +1363,161 @@ function drawDiagram() {
     const step = n.step;
     const count = facts.perStep.get(step.id) ?? 0;
     const isCurrent = facts.open?.step === step.id;
-    const nodeStatus = isCurrent ? (facts.open.waiting ? "waiting" : status === "blocked" ? "blocked" : "active") : "";
-    const flash = previous.size > 0 && count > (previous.get(step.id) ?? 0);
-    const cls = [
-      "node",
-      "k-" + step.kind,
-      n.role,
-      run ? (count ? "visited" : "unvisited") : "",
-      isCurrent ? "current " + nodeStatus : "",
-      sel === step.id ? "selected" : "",
-      dim ? "dim" : "",
-      flash ? "flash" : "",
-    ].join(" ");
+    const nodeStatusName = isCurrent ? (facts.open.waiting || waitingBelow ? "waiting" : runStatus === "blocked" ? "blocked" : "active") : "";
+    const flash = previous && count > (previous.get(step.id) ?? 0);
+    const cls = ["node", "cell", "k-" + step.kind, n.role, run ? (count ? "visited" : "unvisited") : "", isCurrent ? "current " + nodeStatusName : "", sel === step.id ? "selected" : "", dim ? "dim" : "", flash ? "flash" : ""].join(" ");
+    // A cell holds the step's button and, beside it, its thumbnail link, so
+    // the two never nest.
+    const cell = s("g", { class: "cell-wrap", transform: "translate(" + n.x + "," + n.y + ")" });
     const g = s("g", {
       class: cls,
-      transform: "translate(" + n.x + "," + n.y + ")",
       tabindex: "0",
       role: "button",
-      "aria-label": step.title + ", " + kindLabel(step) + (run ? (isCurrent ? ", current step" : "") + ", " + plural(count, "visit") : ""),
+      "data-node": step.id,
+      "aria-label": [...n.title, ...(n.status ?? []), ...(count > 1 && !isCurrent ? ["×" + count] : [])].join(" "),
+      "aria-description": step.title + ", " + kindLabel(step) + (run ? ", " + (isCurrent ? "current step, " : "") + plural(count, "visit") : ""),
       onclick: () => select(step.id),
       onkeydown: (ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), select(step.id)),
     });
+    g.style.setProperty("--d", delay + "ms");
     g.append(
-      s("rect", { class: "halo", x: -4, y: -4, width: n.w + 8, height: n.h + 8, rx: 14 }),
-      s("rect", { class: "box", width: n.w, height: n.h, rx: 10 }),
-      s("svg", { x: 12, y: 11, width: 13, height: 13, viewBox: "0 0 24 24", class: "kind-icon" }, s("path", { d: ICONS[step.kind] })),
-      s("text", { class: "kind", x: 30, y: 22, text: kindLabel(step).toUpperCase() + (n.role === "side" && n.triggers.length ? "  ·  WHEN " + n.triggers.join(", ").toUpperCase() : "") }),
+      s("rect", { class: "halo", x: -5, y: -5, width: n.w + 10, height: n.h + 10, rx: 16 }),
+      s("rect", { class: "box", width: n.w, height: n.h, rx: 12 }),
+      s("svg", { x: 14, y: (n.h - (n.title.length * 19 + (n.status ? n.status.length * 17 + 1 : 0))) / 2 + 1, width: 16, height: 16, viewBox: "0 0 24 24", class: "kind-icon" }, s("path", { d: iconPath(step.kind) })),
     );
-    let y = 12 + 14 + 5 + 14;
-    g.append(...textLines(n.title, 12, y, 19, "title"));
-    y += n.title.length * 19 - 19;
-    if (n.summary.length) {
-      y += 3 + 17;
-      g.append(...textLines(n.summary, 12, y, 17, "summary"));
-      y += (n.summary.length - 1) * 17;
+    // Text block centred in the card: title lines, then the status line.
+    const block = n.title.length * 19 + (n.status ? n.status.length * 17 + 1 : 0);
+    const ty = (n.h - block) / 2 + 14;
+    g.append(...textLines(n.title, 40, ty, 19, "title"));
+    if (n.status) g.append(...textLines(n.status, 40, ty + n.title.length * 19 - 1, 17, "status-line"));
+    if (count > 1 && !isCurrent) {
+      const bx = n.w - (n.thumb ? THUMB.w + THUMB.pad * 2 : 10);
+      g.append(s("text", { class: "count", x: bx, y: 24, "text-anchor": "end", text: "×" + count }));
     }
-    if (n.call) {
-      y += 6 + 17;
-      g.append(s("text", { class: "call", x: 12, y, text: n.call }));
-    }
-    let badge = count ? "×" + count : "";
-    if (step.kind === "call" || step.kind === "fork") {
-      const latestVisit = [...facts.visits].reverse().find((v) => v.step === step.id);
-      const kids = (latestVisit?.children ?? []).map(runById).filter(Boolean);
-      if (kids.length) badge = (count > 1 ? "×" + count + " · " : "") + kids.filter((k) => k.status === "finished").length + "/" + kids.length + " done";
-    }
-    if (isCurrent) badge = (facts.open.waiting ? "waiting" : status === "blocked" ? "blocked" : "now") + (count > 1 ? " · ×" + count : "");
-    let right = n.w - 8;
-    if (badge) {
-      const w = badge.length * 6.4 + 14;
-      g.append(s("rect", { class: "badge", x: n.w - w - 8, y: 9, width: w, height: 18, rx: 9 }), s("text", { class: "badge-text", x: n.w - 8 - w / 2, y: 22, "text-anchor": "middle", text: badge }));
-      right -= w + 6;
-    }
-    const attached = latestOf.get(step.id)?.attachmentCount ?? 0;
-    if (attached) {
-      const label = String(attached);
-      const w = 16 + label.length * 6.6;
-      g.append(
-        s(
-          "g",
-          { class: "clip-count", transform: "translate(" + (right - w) + ",10)" },
-          s("title", { text: plural(attached, "attachment") + " on the latest attempt" }),
-          s("svg", { x: 0, y: 1, width: 13, height: 13, viewBox: "0 0 24 24" }, s("path", { d: ICONS.clip })),
-          s("text", { x: 15, y: 12, text: label }),
-        ),
-      );
-    }
-    if (n.thumb) g.append(nodeThumb(n, thumbOf.get(step.id), run, wf));
-    nodeLayer.append(g);
+    cell.append(g);
+    if (n.thumb) cell.append(nodeThumb(n, thumbOf.get(step.id), run));
+    nodeLayer.append(cell);
   }
   svg.append(routeLayer, nodeLayer, labelLayer);
-  const top = canvas.scrollTop;
+  const top = mounted.board.scrollTop;
   canvas.replaceChildren(svg);
-  canvas.scrollTop = top;
+  mounted.board.scrollTop = top;
+  mounted.layout = L;
   if (run && state.fitted !== subj.key && facts.open) {
     state.fitted = subj.key;
     const n = L.nodes.find((x) => x.id === facts.open.step);
-    if (n) requestAnimationFrame(() => canvas.scrollTo({ top: Math.max(0, n.y - canvas.clientHeight / 3) }));
+    if (n && n.y + n.h + 40 > mounted.board.clientHeight) requestAnimationFrame(() => scrollToNow(false));
   }
+  syncLocate();
+}
+
+const iconPath = (kind) => ({ agent: "M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM5 20a7 7 0 0 1 14 0", check: "M5 12.5l4.5 4.5L19 7.5", call: "M4 4h11v11H4zM9 9v11h11V9", fork: "M7 4v5a4 4 0 0 0 4 4h2a4 4 0 0 1 4 4v3M7 20V9" })[kind] ?? "";
+
+// The newest published thumbnail at the right of a step card: its own link to
+// the visit that made it, separate from selecting the step.
+function nodeThumb(n, v, run) {
+  const target = v.thumbnail.from && typeof v.thumbnail.from.run === "string" ? v.thumbnail.from : { run: run.id, n: v.n };
+  const t = visitView.thumb(v.thumbnail.url);
+  const x0 = n.w - THUMB.w - THUMB.pad;
+  const y0 = (n.h - THUMB.h) / 2;
+  const label = v.thumbnail.label || "Attachment";
+  const open = (ev) => {
+    ev.stopPropagation();
+    ev.preventDefault();
+    location.hash = visitHref(target.run, target.n);
+  };
+  const g = s("g", {
+    class: "thumb",
+    role: "link",
+    tabindex: "0",
+    "aria-label": "Open " + label,
+    onclick: open,
+    onkeydown: (ev) => (ev.key === "Enter" || ev.key === " ") && open(ev),
+  });
+  g.append(s("title", { text: label }));
+  g.append(s("rect", { class: "thumb-bg" + (t.status === "loading" ? " loading" : ""), x: x0, y: y0, width: THUMB.w, height: THUMB.h, rx: 7 }));
+  if (t.status === "ok") {
+    const clip = "clip-" + n.id.replace(/[^a-z0-9_-]/gi, "_");
+    g.append(s("clipPath", { id: clip }, s("rect", { x: x0, y: y0, width: THUMB.w, height: THUMB.h, rx: 7 })));
+    g.append(s("image", { href: t.data, x: x0, y: y0, width: THUMB.w, height: THUMB.h, preserveAspectRatio: "xMidYMid slice", "clip-path": "url(#" + clip + ")" }));
+  }
+  g.append(s("rect", { class: "thumb-frame", x: x0, y: y0, width: THUMB.w, height: THUMB.h, rx: 7 }));
+  return g;
+}
+
+/** Bring the open step into view. */
+function scrollToNow(smooth) {
+  const subj = subject();
+  if (!subj?.run || !mounted?.layout) return;
+  const open = openVisit(subj.run);
+  const n = open && mounted.layout.nodes.find((x) => x.id === open.step);
+  if (!n) return;
+  const board = mounted.board;
+  board.scrollTo({ top: Math.max(0, n.y - board.clientHeight / 3), behavior: smooth && !reducedMotion() ? "smooth" : "auto" });
+  if (smooth) mounted.canvas.querySelector('[data-node="' + CSS.escape(n.id) + '"]')?.focus({ preventScroll: true });
+}
+
+/** Offer a way back to the open step when it is scrolled out of view. */
+function syncLocate() {
+  const btn = mounted?.locate;
+  if (!btn) return;
+  const subj = subject();
+  const open = subj?.run && openVisit(subj.run);
+  const n = open && mounted.layout?.nodes.find((x) => x.id === open.step);
+  if (!n) return void (btn.hidden = true);
+  const board = mounted.board;
+  const top = n.y + 8;
+  const above = top + n.h < board.scrollTop + 8;
+  const below = top > board.scrollTop + board.clientHeight - 24;
+  btn.hidden = !(above || below);
+  btn.classList.toggle("up", above);
+  btn.lastElementChild.textContent = "Now · " + open.title;
 }
 
 // ---------- shell ----------
 
 function render() {
   app.dataset.view = parseRoute().kind;
-  renderList();
   renderDetail();
 }
 
+const depth = (r) => (r.kind === "home" ? 0 : r.kind === "workflow" ? 1 : r.kind === "run" ? 1 + chain(runById(r.id) ?? { parent: null }).length : 9);
+
+let lastRoute = parseRoute();
 function navigate() {
   const r = parseRoute();
   const key = routeKey(r);
-  if (key !== state.focus) {
-    const sameTree = isRunRoute(r) && state.session?.runs.some((x) => x.id === r.id);
-    if (mounted) mounted.overview = false;
-    const back = state.returnTo && r.kind === "run" && state.returnTo.run === r.id ? state.returnTo : null;
-    state.returnTo = null;
-    state.focus = key;
-    state.selected = back?.step ?? null;
-    state.focusVisit = back?.n ?? null;
-    state.fitted = back ? (state.fitted ?? null) : null;
-    closeSheet();
-    if (r.kind !== "visit") visitView.leave();
-    if (!sameTree) {
-      visitView.forget();
-      state.session = null;
-      state.sessionError = null;
-      state.tab = "diagram";
-    } else state.session.focus = r.id;
-    if (r.kind !== "workflow" || state.definition?.file !== r.file) {
-      state.definition = null;
-      state.definitionError = null;
+  const dir = depth(r) >= depth(lastRoute) ? "forward" : "back";
+  lastRoute = r;
+  const apply = () => {
+    if (key !== state.focus) {
+      const sameTree = isRunRoute(r) && state.session?.runs.some((x) => x.id === r.id);
+      if (mounted) mounted.overview = false;
+      const back = state.returnTo && r.kind === "run" && state.returnTo.run === r.id ? state.returnTo : null;
+      state.returnTo = null;
+      state.focus = key;
+      state.selected = back?.step ?? null;
+      state.focusVisit = back?.n ?? null;
+      state.fitted = back ? (state.fitted ?? null) : null;
+      state.historyAll = false;
+      closeSheet();
+      if (r.kind !== "visit") visitView.leave();
+      if (!sameTree) {
+        visitView.forget();
+        state.session = null;
+        state.sessionError = null;
+        state.tab = "map";
+      } else state.session.focus = r.id;
+      if (r.kind !== "workflow" || state.definition?.file !== r.file) {
+        state.definition = null;
+        state.definitionError = null;
+      }
     }
-  }
-  render();
-  if (state.selected && narrow() && mounted?.kind === "run") openSheet();
+    render();
+    if (state.selected && narrow() && mounted?.kind === "run") openSheet();
+  };
+  viewTransition(apply, dir);
+  window.scrollTo(0, 0);
   refresh();
 }
 
@@ -1313,7 +1527,7 @@ function backToRun(runId, step, n) {
   location.hash = "#/run/" + runId;
 }
 
-$("#back").addEventListener("click", () => {
+function goUp() {
   const r = parseRoute();
   if (r.kind === "visit") {
     const v = runById(r.id)?.visits.find((x) => x.n === r.n);
@@ -1321,17 +1535,14 @@ $("#back").addEventListener("click", () => {
   }
   const run = r.kind === "run" && state.session && runById(state.session.focus);
   location.hash = run?.parent ? "#/run/" + run.parent : "#/";
-});
-for (const b of $("#filters").querySelectorAll("button")) b.addEventListener("click", () => setList(b.dataset.filter));
+}
+
+$("#back").addEventListener("click", goUp);
 window.addEventListener("hashchange", navigate);
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
-  const r = parseRoute();
-  if (r.kind === "visit") {
-    const v = runById(r.id)?.visits.find((x) => x.n === r.n);
-    return backToRun(r.id, v?.step ?? null, r.n);
-  }
-  if (state.selected || mounted?.overview) clearSelection();
+  if (e.key !== "Escape" || e.defaultPrevented) return;
+  if (sheet.classList.contains("open") || state.selected || mounted?.overview) return clearSelection();
+  if (parseRoute().kind === "visit") goUp();
 });
 let resizeTimer = 0;
 let wasNarrow = narrow();
@@ -1341,19 +1552,23 @@ window.addEventListener("resize", () => {
     if (narrow() !== wasNarrow) {
       wasNarrow = narrow();
       closeSheet();
+      if (mounted && mounted.kind !== "visit" && mounted.kind !== "home") mounted = null;
       renderDetail();
-      if (wasNarrow && mounted?.kind !== "visit" && (state.selected || mounted?.overview)) openSheet();
+      if (wasNarrow && mounted && mounted.kind !== "visit" && mounted.kind !== "home" && (state.selected || mounted.overview)) openSheet();
     } else if (mounted?.kind === "visit") renderDetail();
-    else drawDiagram();
+    else if (mounted?.kind === "run" || mounted?.kind === "workflow") drawDiagram();
   }, 120);
 });
 setInterval(() => {
-  for (const t of document.querySelectorAll("time[datetime]")) t.textContent = (t.dataset.ago ?? "") + ago(t.getAttribute("datetime"));
+  for (const t of document.querySelectorAll("time[datetime]")) if (t.dataset.ago !== undefined) t.textContent = t.dataset.ago + ago(t.getAttribute("datetime"));
 }, 10000);
 
 getJSON("/api/project")
   .then((r) => {
-    if (r.value?.name) $("#project").textContent = r.value.name;
+    if (r.value?.name) {
+      $("#project").textContent = r.value.name;
+      if (mounted?.kind === "home") renderHome();
+    }
   })
   .catch(() => {});
 navigate();

@@ -19,7 +19,7 @@ export interface RunSummaryDTO {
   updated: string;
   finished: string | null;
   /** Steps currently open anywhere in the run tree, deepest first. */
-  current: { run: string; workflow: string; step: string; title: string }[];
+  current: { run: string; workflow: string; step: string; title: string; callTitle: string | null }[];
   runs: number;
   activeRuns: number;
   attachmentCount: number;
@@ -100,6 +100,8 @@ export interface RunDTO {
   waitReason: string | null;
   /** Visit number in the parent run that started this run. */
   parentVisit: number | null;
+  /** Author's title for this call, including the branch or item when applicable. */
+  callTitle: string | null;
   /** Named start the run began at. */
   start: string | null;
   visits: VisitDTO[];

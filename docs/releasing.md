@@ -9,6 +9,10 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.6.0
+
+Install the matching CLI and skills and restart the viewer. Releases 0.5.0, 0.5.1, and 0.6.0 share storage format 3. You can switch between those versions with existing runs and visit claims intact. For installations older than 0.5.0, follow the backup and migration instructions below.
+
 ## Upgrading to 0.5.0
 
 Stop processes that write to the project, stop the viewer, and back up the complete state directory as described below. Install matching CLI and skill versions. The next write or `overmaind migrate` adds storage for immutable publications, images and thumbnails. They live inside SQLite and are included in the same backup. Existing waits and claims carry over. Restart the viewer to load the new UI. A review tool that was waiting before this upgrade needs to associate its existing decision with that visit through its own integration.

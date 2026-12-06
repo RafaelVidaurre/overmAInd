@@ -306,6 +306,7 @@ test("viewer follows a live run with routes, loops and parallel children without
   const children = body.runs.filter((r) => r.parent === plan.run);
   assert.equal(children.length, 2, "parallel limit starts two of three children");
   assert.deepEqual(children.map((c) => c.parentVisit), [2, 2]);
+  assert.deepEqual(children.map((c) => c.callTitle), ["Build assets · Item 1", "Build assets · Item 2"]);
   assert.deepEqual(root.visits[1].children, children.map((c) => c.id));
   assert.deepEqual(
     children.map((c) => c.status).sort(),
@@ -318,6 +319,7 @@ test("viewer follows a live run with routes, loops and parallel children without
 
   const summary = (await getJSON(base, "/api/runs")).body;
   assert.equal(summary.length, 1);
+  assert.deepEqual(summary[0].current.map((c) => c.callTitle), children.map((c) => c.callTitle));
   assert.deepEqual(
     summary[0].current.map((c) => c.step),
     ["model-the-mesh", "model-the-mesh"],

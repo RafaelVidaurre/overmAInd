@@ -15,19 +15,18 @@ export const END = "@end";
 export const isStart = (id) => id === "@start" || id.startsWith("@start:");
 
 const M = 14; // outer margin
-const STEM = 18; // stem x inside a card
-const IND = 36; // indent of a side step
-const SIDE_X = 27; // x of the hook into side steps
-const KIND_H = 14;
+const STEM = 22; // stem x inside a card
+const IND = 30; // indent of a side step
+const SIDE_X = 30; // x of the hook into side steps
 const TITLE_LH = 19;
-const SUM_LH = 17;
-const PAD_T = 12;
+const STATUS_LH = 18; // a status line advances 17
+const PAD_T = 14;
 const PAD_B = 12;
-const GAP_ROW = 34;
-const GAP_SIDE = 22;
-const GAP_SAT = 12;
-/** A run's latest published thumbnail, drawn at the foot of its step card. */
-export const THUMB = { w: 88, h: 66, gap: 8 };
+const GAP_ROW = 30;
+const GAP_SIDE = 18;
+const GAP_SAT = 10;
+/** A run's latest published thumbnail, drawn at the right of its step card. */
+export const THUMB = { w: 56, h: 42, pad: 8 };
 
 export function wrap(text, chars, max) {
   const lines = [];
@@ -81,12 +80,13 @@ function assignLanes(buses) {
 
 /**
  * @param wf {steps, edges, starts}
- * @param opts {width, compact, called(file) => title, media: Set of step IDs with a thumbnail}
+ * @param opts {width, compact, media: Set of step IDs with a thumbnail,
+ *   status: Map of step ID to a one-line status shown on the card}
  */
 export function layoutWorkflow(wf, opts = {}) {
   const compact = Boolean(opts.compact);
-  const called = opts.called ?? ((file) => file);
   const media = opts.media ?? new Set();
+  const status = opts.status ?? new Map();
   const steps = wf.steps;
   const byId = new Map(steps.map((s) => [s.id, s]));
   const outgoing = new Map();
@@ -171,76 +171,72 @@ export function layoutWorkflow(wf, opts = {}) {
   const nR = assignLanes(skipBuses);
 
   const LS = compact ? 8 : 10;
-  const LZ = compact ? 54 : 64;
+  const LZ = compact ? 54 : 70;
   const hasLeftLabels = routes.some((r) => r.cls === "back");
   const hasRightLabels = routes.some((r) => r.cls === "skip" && !isStart(r.edge.from));
   const leftW = nL ? M + nL * LS + 8 + (hasLeftLabels ? LZ : 0) : M;
   const rightW = nR || steps.some((s) => sides.get(s.id)?.length) ? (hasRightLabels ? LZ : 16) + 8 + nR * LS + M : M;
   const width = opts.width ?? 640;
-  const W = Math.max(compact ? 196 : 220, Math.min(compact ? 520 : 400, width - leftW - rightW));
+  const W = Math.max(compact ? 190 : 220, Math.min(compact ? 420 : 380, width - leftW - rightW));
   const cardX = leftW;
   const total = leftW + W + rightW;
 
-  const measure = (s, w, side) => {
-    const titleChars = Math.max(12, Math.floor((w - 28) / 7.7));
-    const sumChars = Math.max(14, Math.floor((w - 28) / 6.6));
-    const title = wrap(s.title || s.id, titleChars, 2);
-    const summary = s.summary ? wrap(s.summary, sumChars, side || compact ? 2 : 3) : [];
-    const callTitle =
-      s.kind === "call" && s.call
-        ? called(s.call) + (s.start ? " · " + s.start : "")
-        : s.kind === "fork"
-          ? s.forks.map((f) => f.name).join(", ")
-          : "";
-    const call = callTitle ? wrap("↳ " + callTitle, sumChars, 1)[0] : null;
+  // Cards carry a title, an optional one-line status (run pages) and an
+  // optional thumbnail. Everything else lives in the inspector.
+  const measure = (s, w) => {
     const thumb = media.has(s.id);
-    const h = PAD_T + KIND_H + 5 + title.length * TITLE_LH + (summary.length ? 3 + summary.length * SUM_LH : 0) + (call ? 6 + SUM_LH : 0) + (thumb ? THUMB.gap + 4 + THUMB.h : 0) + PAD_B;
-    return { title, summary, call, thumb, h };
+    const textW = w - 46 - (thumb ? THUMB.w + THUMB.pad : 0) - 10;
+    const titleChars = Math.max(10, Math.floor(textW / 7.6));
+    const title = wrap(s.title || s.id, titleChars, thumb && textW < 160 ? 3 : 2);
+    const line = status.get(s.id);
+    const statusLine = line ? wrap(line, Math.max(12, Math.floor(textW / 7)), 2) : null;
+    const text = PAD_T + title.length * TITLE_LH + (statusLine ? statusLine.length * (STATUS_LH - 1) : 0) + PAD_B - 3;
+    const h = Math.max(text, thumb ? THUMB.h + 2 * THUMB.pad : 0, 44);
+    return { title, status: statusLine, thumb, h };
   };
 
   const nodes = [];
   const node = new Map();
   let y = M;
 
-  // Start cards.
+  // Start cards: one line each, named by what a person has in hand.
   if (!declared) {
-    const n = { id: wf.starts[0] ? "@start" : "@start", role: "start", x: cardX + STEM - 7, y, w: 14, h: 14, name: null, inputs: wf.starts[0]?.inputs ?? [] };
+    const n = { id: "@start", role: "start", x: cardX + STEM - 6, y, w: 12, h: 12, name: null, inputs: wf.starts[0]?.inputs ?? [] };
     nodes.push(n);
     node.set(n.id, n);
-    y += 14 + 22;
+    y += 12 + 18;
   } else {
     const ordered = [...wf.starts].sort((a, b) => (a.at === first) - (b.at === first));
-    const side = !compact && ordered.length === 2 && W >= 380;
-    const sw = side ? (W - 12) / 2 : W;
+    const side = !compact && ordered.length === 2 && W >= 340;
+    const sw = side ? (W - 10) / 2 : W;
     let x = cardX;
     let rowH = 0;
     const startNodes = [];
     for (const s of side ? [...ordered].reverse() : ordered) {
-      const chars = Math.floor((sw - 24) / 6.9);
+      const chars = Math.max(10, Math.floor((sw - 40) / 6.9));
       const title = wrap(s.description ?? s.name, chars, 2);
-      const needs = wrap(s.inputs.length ? "needs " + s.inputs.map((i) => i.name).join(", ") : "needs no input", Math.floor((sw - 24) / 6.4), 1);
-      const h = 10 + 13 + 4 + title.length * 17 + 3 + 15 + 10;
-      const n = { id: s.name === null ? "@start" : "@start:" + s.name, role: "start", x, y, w: sw, h, name: s.name, title, needs, inputs: s.inputs };
+      const h = 12 + title.length * 17 + 10;
+      const n = { id: s.name === null ? "@start" : "@start:" + s.name, role: "start", x, y, w: sw, h, name: s.name, title, inputs: s.inputs };
       startNodes.push(n);
       if (side) {
-        x += sw + 12;
+        x += sw + 10;
         rowH = Math.max(rowH, h);
-      } else y += h + 10;
+      } else y += h + 8;
     }
     if (side) {
       for (const n of startNodes) n.h = rowH;
-      y += rowH + 10;
+      y += rowH + 8;
     }
     for (const n of startNodes) {
       nodes.push(n);
       node.set(n.id, n);
     }
-    y += GAP_ROW - 10;
+    y += GAP_ROW - 8;
   }
 
   // Spine cards with their side steps.
   for (const [i, s] of spine.entries()) {
-    const m = measure(s, W, false);
+    const m = measure(s, W);
     const n = { id: s.id, role: "step", step: s, x: cardX, y, w: W, h: m.h, ...m };
     nodes.push(n);
     node.set(s.id, n);
@@ -249,7 +245,7 @@ export function layoutWorkflow(wf, opts = {}) {
     if (subs.length) y += GAP_SIDE;
     for (const [k, sub] of subs.entries()) {
       const triggers = (incoming.get(sub.id) ?? []).flatMap((e) => e.outcomes);
-      const sm = measure(sub, W - IND, true);
+      const sm = measure(sub, W - IND);
       const sn = { id: sub.id, role: "side", step: sub, parent: s.id, x: cardX + IND, y, w: W - IND, h: sm.h, triggers, ...sm };
       nodes.push(sn);
       node.set(sub.id, sn);
@@ -258,10 +254,10 @@ export function layoutWorkflow(wf, opts = {}) {
     if (i < spine.length - 1 || hasEnd) y += GAP_ROW;
   }
   if (hasEnd) {
-    const n = { id: END, role: "end", x: cardX, y, w: 64, h: 26 };
+    const n = { id: END, role: "end", x: cardX, y, w: 72, h: 28 };
     nodes.push(n);
     node.set(END, n);
-    y += 26;
+    y += 28;
   }
   const height = y + M;
 
@@ -290,7 +286,7 @@ export function layoutWorkflow(wf, opts = {}) {
         for (const p of list) p.y = n.y + n.h / 2;
         continue;
       }
-      const top = n.y + 14;
+      const top = n.y + 12;
       const bottom = n.y + n.h - 10;
       const step = list.length > 1 ? Math.min(14, (bottom - top) / (list.length - 1)) : 0;
       const start = list.length > 1 ? top + Math.max(0, (bottom - top - step * (list.length - 1)) / 2) : n.y + n.h / 2;

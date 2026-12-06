@@ -7,19 +7,19 @@ overmAInd is a local CLI for following workflows written in Markdown. An agent i
 With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install the current release:
 
 ```sh
-npx skills add RafaelVidaurre/overmAInd@v0.5.1
+npx skills add RafaelVidaurre/overmAInd@v0.6.0
 ```
 
 Select `overmaind-author`, `overmaind-run`, or both, and choose your agent. Then ask **“Use overmaind-author to create a draft workflow”** or **“Use overmaind-run to follow the draft workflow.”** Each skill includes the built CLI. The first invocation can fetch runtime dependencies into npm's cache. Workflows and run state belong to the project where the agent runs the command.
 
-You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.5.1.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
+You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.6.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
 
 ### Standalone terminal command
 
 To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.5.1/overmaind-0.5.1.tgz
+npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.6.0/overmaind-0.6.0.tgz
 overmaind --version
 ```
 
@@ -29,7 +29,7 @@ Choose a tag from the [release notes](https://github.com/RafaelVidaurre/overmAIn
 
 Each installed skill runs a release-specific CLI archive so npm caches different releases separately. Use its documented command prefix with `--version` to see the active runtime. `overmaind --version` reports the standalone executable on your PATH. Restart a running viewer after updating it, then refresh any open viewer tabs.
 
-Version 0.5.1 can resume runs created by 0.1.0 through 0.5.0, including outstanding visit claims. The first successful write or an explicit `overmaind migrate` upgrades storage to format 3. Stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
+Version 0.6.0 can resume runs created by 0.1.0 through 0.5.1, including outstanding visit claims. The first successful write or an explicit `overmaind migrate` upgrades storage to format 3. Stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
 
 ## Use it in your project
 
@@ -210,9 +210,13 @@ The integration keeps the claim in its local service, retries delivery if interr
 
 ## Live viewer
 
-Run `overmaind viewer` and open the printed local URL. Leave the viewer running while using the CLI in other sessions. **Workflows** lists every definition under `.overmaind/workflows`, including before the first run; workflows that are only called by others are grouped below the rest. Opening one shows its ways to start, with the inputs each needs and a start command, and a diagram that keeps the steps in the order they are written. Each card says what kind of step it is (agent, automatic check, workflow call, fork) and the first sentence of its instructions. A step that is reached from one step and always returns to it is drawn indented under that step. Routes that skip ahead run down the right edge and routes back to an earlier step down the left edge, dashed, each labelled with its outcome next to the step that reports it. Select a step for its instructions, what each outcome means and where it goes, where it is reached from, and the workflows it calls. Each definition is validated separately, so a broken file shows its error without hiding the others.
+Run `overmaind viewer` and open the printed URL. The home page shows outstanding reviews, active runs, and the project's workflows. A review with a linked action opens directly in the tool that requested it.
 
-**Runs** lists live runs first. A run displays the start it used, the routes taken and how often, waits with their reasons (also on the parent of a waiting called run), and its child runs. The viewer follows saved workflow edits and changes to this project's local database. It never writes either, and browsing workflows creates no run state. Mechanical check commands stay in the Markdown; read them with `overmaind show`. On a narrow screen the details open in a sheet and a run's activity has its own tab. See `overmaind viewer --help` for binding and reverse-proxy options.
+Open a workflow to explore its diagram before starting a run. Select an entry point for its inputs and CLI command, or select a step to inspect its instructions, outcomes, and routes. Called workflows can be opened from their call sites.
+
+Open a run to see its current work, the route it took, and recent history. Called runs use the name the author gave the call. Select a thumbnail to open the result attached to that visit. Earlier attempts, execution details, and other attachments are available from the visit.
+
+The viewer follows changes to workflow Markdown and local run state while agents work. Browsing is read-only. See `overmaind viewer --help` for binding and reverse-proxy options.
 
 ## Agent skills
 

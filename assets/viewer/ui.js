@@ -46,6 +46,15 @@ export const ICONS = {
   external: "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
   download: "M12 4v11M7 10l5 5 5-5M5 20h14",
   cube: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5",
+  hand: "M8 12V6.5a1.5 1.5 0 0 1 3 0V11m0-5.5V5a1.5 1.5 0 0 1 3 0v6m0-4.5a1.5 1.5 0 0 1 3 0V13a7 7 0 0 1-7 7h-.5a6 6 0 0 1-4.8-2.4L3.6 15a1.5 1.5 0 0 1 2.3-1.9L8 15",
+  alert: "M12 8v5M12 16.5v.01M10.3 4.2L2.9 17a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z",
+  pulse: "M3 12h4l2.5-6 5 12 2.5-6h4",
+  doc: "M7 3.5h7l4.5 4.5v12.5H7zM14 3.5V8h4.5M10 13h6M10 16.5h6",
+  copy: "M9 9h10v11H9zM5 15V4h10",
+  loop: "M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5",
+  arrow: "M5 12h14M13 6l6 6-6 6",
+  home: "M4 11l8-7 8 7M6 9.5V20h12V9.5",
+  info: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 11v5M12 7.8v.01",
 };
 
 export const icon = (name, cls = "") =>
@@ -95,6 +104,18 @@ export const time = (iso, prefix = "") =>
 export const shortId = (id) => id.slice(0, 8);
 export const plural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
 export const narrow = () => window.matchMedia("(max-width: 899px)").matches;
+export const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/**
+ * Swap page content with a directional transition where the browser supports
+ * view transitions and the person has not asked for reduced motion.
+ */
+export function viewTransition(update, dir = "forward") {
+  if (!document.startViewTransition || reducedMotion() || document.hidden) return update();
+  document.documentElement.dataset.nav = dir;
+  const t = document.startViewTransition(update);
+  t.finished.finally(() => delete document.documentElement.dataset.nav);
+}
 
 export function bytes(n) {
   if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return "";
@@ -129,4 +150,17 @@ export function externalUrl(url) {
   } catch {
     return null;
   }
+}
+
+/** A disclosure whose open state survives live re-renders. */
+const disclosures = new Set();
+export function disclose(key, summary, body, { open = false, cls = "" } = {}) {
+  const isOpen = disclosures.has(key) ? true : disclosures.has("!" + key) ? false : open;
+  const d = h("details", { class: "more " + cls, open: isOpen || undefined }, h("summary", {}, h("span", { text: summary }), icon("next", "chev")), h("div", { class: "more-body" }, body));
+  d.addEventListener("toggle", () => {
+    disclosures.delete(key);
+    disclosures.delete("!" + key);
+    disclosures.add(d.open ? key : "!" + key);
+  });
+  return d;
 }

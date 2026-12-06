@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d0e11" media="(prefers-color-scheme: dark)">
 <meta name="referrer" content="no-referrer">
 <title>overmAInd</title>
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
@@ -13,28 +13,19 @@
 <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
-<div id="app" class="app" data-view="list">
+<div id="app" class="app" data-view="home">
   <header class="topbar">
     <button class="icon-button back" id="back" type="button" aria-label="Back">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
     </button>
-    <a class="brand" href="#/" aria-label="Workflows and runs">
+    <a class="brand" href="#/">
       <img src="/assets/icon.svg" alt="" width="22" height="22">
       <span class="wordmark">overm<b>AI</b>nd</span>
     </a>
     <span id="project" class="project"></span>
-    <span id="live" class="live" data-state="connecting" role="status" aria-live="polite"><i aria-hidden="true"></i><span>Connecting</span></span>
+    <span id="live" class="live" data-state="connecting" role="status" aria-live="polite" title="Connecting"><i aria-hidden="true"></i><span>Connecting</span></span>
   </header>
-  <aside id="list-pane" class="list-pane" aria-label="Workflows and runs">
-    <div class="list-head">
-      <div class="segmented" id="filters" role="group" aria-label="Show workflows or runs">
-        <button type="button" data-filter="workflows" aria-pressed="true">Workflows<span class="count"></span></button>
-        <button type="button" data-filter="runs" aria-pressed="false">Runs<span class="count"></span></button>
-      </div>
-    </div>
-    <ul id="runs" class="cards"></ul>
-  </aside>
-  <main id="detail" class="detail" aria-live="off"></main>
+  <main id="detail" class="detail"></main>
 </div>
 <noscript><p class="noscript">The overmAInd viewer needs JavaScript.</p></noscript>
 </body>

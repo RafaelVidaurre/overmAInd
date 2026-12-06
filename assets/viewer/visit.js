@@ -8,7 +8,7 @@
 // refreshes instead of being fetched again.
 
 import { attachOrbitControls, createModelView, createOrbit, LIMITS, ModelError, parseGLB } from "/assets/model.js";
-import { bytes, chip, clip, externalUrl, h, icon, localPath, narrow, plural, span, time } from "/assets/ui.js";
+import { bytes, chip, disclose, externalUrl, h, icon, localPath, narrow, plural, span, time } from "/assets/ui.js";
 
 export const visitHref = (run, n) => "#/run/" + run + "/visit/" + n;
 
@@ -16,7 +16,7 @@ const RASTER_LIMIT = 20 * 1024 * 1024;
 const TEXT_LIMIT = 64 * 1024;
 const MODEL_LIMIT = LIMITS.bytes;
 const RELATION = { made: "Made here", supplied: "Supplied", reviewed: "Reviewed here" };
-const GROUP_HEADING = { made: "Also made here", supplied: "Supplied to this visit", reviewed: "Reviewed here" };
+const GROUP_HEADING = { made: "Also made here", supplied: "Supplied", reviewed: "Reviewed here" };
 
 const isImage = (a) => /^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(a.mediaType ?? "");
 const isModel = (a) => /^model\/gltf-binary$/i.test(a.mediaType ?? "") || /\.glb$/i.test(a.name ?? "");
@@ -422,13 +422,11 @@ export function createVisits(ctx) {
     if (!att.from) return null;
     const run = ctx.runById(att.from.run);
     const v = run?.visits.find((x) => x.n === att.from.n);
-    const label = v && run ? "made in " + ctx.stepTitle(S().workflows[run.workflow], v.step) + " · " + attemptLabel(run, v) : "made in visit #" + att.from.n;
+    const label = v && run ? "From " + (run.parent ? ctx.runName(run) + " › " : "") + ctx.stepTitle(S().workflows[run.workflow], v.step) + (attemptNumber(run, v) > 1 ? " · " + attemptLabel(run, v) : "") : "From visit #" + att.from.n;
     return h("a", { class: "made-link", href: visitHref(att.from.run, att.from.n), onclick: (e) => e.stopPropagation() }, label + " ›");
   }
 
-  function descLine(att) {
-    return h("div", { class: "desc-line" }, relTag(att.relation), h("b", { text: att.title }), h("span", { class: "hint", text: describe(att) }), att.relation !== "made" ? madeLink(att) : null);
-  }
+
 
   function unavailable(art, state, extra) {
     const name = art ? [art.name, formatOf(art), bytes(art.size)].filter(Boolean).join(" · ") : "";
@@ -442,7 +440,7 @@ export function createVisits(ctx) {
 
   function download(art, label = "Download") {
     if (!art?.url || art.state !== "available") return null;
-    return h("a", { class: "secondary small", href: art.url, download: art.name, rel: "noopener" }, icon("download"), h("span", { text: label + (art.size ? " · " + bytes(art.size) : "") }));
+    return h("a", { class: "btn small", href: art.url, download: art.name, rel: "noopener" }, icon("download"), h("span", { text: label + (art.size ? " · " + bytes(art.size) : "") }));
   }
 
   function fileCard(art, reason) {
@@ -499,7 +497,7 @@ export function createVisits(ctx) {
         { class: "media model-idle" },
         stillOrCard,
         still ? h("span", { class: "hintbar", text: "Preview still" }) : null,
-        h("button", { type: "button", class: "primary overlay-btn", "data-fk": "rotate", onclick: () => ((ui.interact = true), startModels(key, [art])) }, icon("cube"), h("span", { text: "Rotate in 3D · " + (bytes(art.size) || formatOf(art)) })),
+        h("button", { type: "button", class: "btn primary overlay-btn", "data-fk": "rotate", onclick: () => ((ui.interact = true), startModels(key, [art])) }, icon("cube"), h("span", { text: "Rotate in 3D" }), art.size ? h("span", { class: "btn-sub", text: bytes(art.size) }) : null),
       );
     }
     if (e.status === "loading")
@@ -546,7 +544,7 @@ export function createVisits(ctx) {
           coarse && ui.interact ? h("button", { type: "button", class: "pill dark", text: "Done", onclick: () => ((ui.interact = false), changed()) }) : null,
         ),
       );
-      if (coarse && !ui.interact) wrap.append(h("button", { type: "button", class: "secondary overlay-btn", text: "Tap to rotate", onclick: () => ((ui.interact = true), changed()) }));
+      if (coarse && !ui.interact) wrap.append(h("button", { type: "button", class: "btn overlay-btn", text: "Tap to rotate", onclick: () => ((ui.interact = true), changed()) }));
     }
     for (const v of e.views) v.redraw();
     // Leaving rotate mode must hand touch scrolling back to the page.
@@ -636,7 +634,7 @@ export function createVisits(ctx) {
           { class: "cmp-actions" },
           e?.status === "loading"
             ? h("span", { class: "hint", text: "Loading both models…" })
-            : h("button", { type: "button", class: "secondary", onclick: () => ((ui.interact = true), startModels(key, [prevAtt.main, att.main])) }, icon("cube"), h("span", { text: "Rotate both in 3D · shared camera · " + bytes(prevAtt.main.size) + " + " + bytes(att.main.size) })),
+            : h("button", { type: "button", class: "btn", onclick: () => ((ui.interact = true), startModels(key, [prevAtt.main, att.main])) }, icon("cube"), h("span", { text: "Rotate both in 3D" }), h("span", { class: "btn-sub", text: bytes((prevAtt.main.size ?? 0) + (att.main.size ?? 0)) })),
           e?.status === "error" ? h("span", { class: "hint amber-text", text: e.error }) : null,
         ),
       );
@@ -670,10 +668,8 @@ export function createVisits(ctx) {
     return h(
       "p",
       { class: "why" },
-      h("b", { text: "Why this attempt · " }),
-      h("a", { href: visitHref(run.id, sender.n), text: ctx.stepTitle(wf, sender.step) + " (" + attemptLabel(run, sender) + ")" }),
-      sender.outcome && sender.outcome !== "done" ? [" reported ", h("span", { class: "outcome", text: sender.outcome })] : " looped back here",
-      first ? [" — ", h("q", { text: first })] : null,
+      icon("loop"),
+      h("span", {}, h("a", { href: visitHref(run.id, sender.n), text: ctx.stepTitle(wf, sender.step) }), sender.outcome && sender.outcome !== "done" ? [" sent this back with ", h("span", { class: "outcome", text: sender.outcome })] : " looped back here", first ? [": ", h("q", { text: first })] : "."),
     );
   }
 
@@ -681,17 +677,17 @@ export function createVisits(ctx) {
     const t = x.thumbnail ? thumb(x.thumbnail.url) : null;
     return h(
       "a",
-      { class: "tile" + (x.superseded ? " superseded" : ""), "data-fk": "tile-" + x.n, href: visitHref(run.id, x.n), "aria-current": x === v ? "true" : undefined, role: "listitem", "data-n": x.n },
+      { class: "tile" + (x.superseded ? " superseded" : ""), "data-fk": "tile-" + x.n, href: visitHref(run.id, x.n), "aria-current": x === v ? "true" : undefined, "data-n": x.n, "aria-label": (x.superseded ? "Replaced visit" : "Attempt " + attemptNumber(run, x)) + ", " + (x.outcome ?? (x.ended ? "ended" : "in progress")) },
       t ? (t.status === "ok" ? h("img", { src: t.data, alt: "" }) : h("span", { class: "thumb-ph" + (t.status === "loading" ? " loading" : "") })) : null,
-      h("span", { class: "a", text: x.superseded ? "Replaced" : "Attempt " + attemptNumber(run, x) }),
-      h("span", { class: "o", text: (x.outcome ?? (x.waiting ? "waiting" : x.ended ? "ended" : "in progress")) + " · #" + x.n }),
+      h("span", { class: "a", text: x.superseded ? "Replaced" : String(attemptNumber(run, x)) }),
+      h("span", { class: "o", text: x.outcome ?? (x.waiting ? "waiting" : x.ended ? "ended" : "now") }),
     );
   }
 
   function attemptStrip(run, v) {
     const list = attemptsOf(run, v.step);
     if (list.length < 2) return null;
-    const strip = h("div", { class: "strip", role: "list", "aria-label": "Attempts of " + ctx.stepTitle(S().workflows[run.workflow], v.step) }, list.map((x) => stripTile(run, x, v)));
+    const strip = h("nav", { class: "strip", "aria-label": "Attempts of " + ctx.stepTitle(S().workflows[run.workflow], v.step) }, h("div", { class: "strip-list" }, list.map((x) => stripTile(run, x, v))));
     strip.addEventListener("keydown", (e) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       const i = list.indexOf(v) + (e.key === "ArrowLeft" ? -1 : 1);
@@ -708,8 +704,9 @@ export function createVisits(ctx) {
     if (!visit?.waiting) return null;
     return h(
       "div",
-      { class: "banner waiting wait-banner" },
-      h("div", { class: "wait-text" }, h("b", { text: where ? "Waiting in " : "Waiting · " }), where ?? null, where ? h("b", { text: " · " }) : null, visit.waiting.reason, " ", time(visit.waiting.since, "since ")),
+      { class: "wait-banner", role: "region", "aria-label": "Waiting" },
+      h("span", { class: "wb-icon", "aria-hidden": "true" }, icon("hand")),
+      h("div", { class: "wait-text" }, h("b", { text: "Waiting" }), where ? h("span", { class: "hint" }, " in ", where) : null, h("p", { text: visit.waiting.reason }), time(visit.waiting.since, "since ")),
       actionButton(visit.waiting.action),
     );
   }
@@ -717,10 +714,10 @@ export function createVisits(ctx) {
   function actionButton(action) {
     if (!action || typeof action.url !== "string") return null;
     const label = typeof action.label === "string" && action.label.trim() ? action.label.trim() : "Open review";
-    if (action.url.startsWith("#/")) return h("a", { class: "primary action", href: action.url }, h("span", { text: label }), icon("next"));
+    if (action.url.startsWith("#/")) return h("a", { class: "btn action", href: action.url }, h("span", { text: label }), icon("next"));
     const url = externalUrl(action.url);
     if (!url) return null;
-    return h("a", { class: "primary action", href: url, target: "_blank", rel: "noopener noreferrer" }, h("span", { text: label }), icon("external"));
+    return h("a", { class: "btn action", href: url, target: "_blank", rel: "noopener noreferrer", title: "Opens " + new URL(url).host + " in a new tab" }, h("span", { text: label }), icon("external"));
   }
 
   function toolAction(atts) {
@@ -729,8 +726,7 @@ export function createVisits(ctx) {
     return h(
       "div",
       { class: "actions" },
-      withTool.map((a) => h("a", { class: "secondary", href: a.toolUrl, target: "_blank", rel: "noopener noreferrer", title: a.title }, h("span", { text: "Open in " + (a.tool ?? "tool") + (withTool.length > 1 ? " · " + a.title : "") }), icon("external"))),
-      h("p", { class: "hint", text: "Opens that record's revision in its tool, in a new tab." }),
+      withTool.map((a) => h("a", { class: "btn", href: a.toolUrl, target: "_blank", rel: "noopener noreferrer", title: "Opens this record's revision in a new tab" }, h("span", { text: "Open in " + (a.tool ?? new URL(a.toolUrl).host) + (withTool.length > 1 ? " · " + a.title : "") }), icon("external"))),
     );
   }
 
@@ -785,23 +781,21 @@ export function createVisits(ctx) {
         h(
           "div",
           { class: "cap" },
-          relTag(att.relation),
-          h("b", { text: att.title }),
-          h("span", { class: "hint", text: describe(att) }),
+          h("div", { class: "cap-text" }, h("b", { text: att.title }), h("span", { class: "hint", text: describe(att) })),
+          att.relation !== "made" ? relTag(att.relation) : null,
           h("span", { class: "grow" }),
-          h("button", {
-            type: "button",
-            class: "secondary small",
-            "data-fk": "compare",
-            "aria-pressed": String(Boolean(on)),
-            disabled: compare ? undefined : true,
-            title: reason ?? undefined,
-            text: on ? "Comparing with attempt " + n : "Compare with attempt " + n,
-            onclick: () => ((ui.compare = !ui.compare), changed()),
-          }),
+          compare
+            ? h(
+                "div",
+                { class: "seg", role: "group", "aria-label": "Compare attempts" },
+                h("button", { type: "button", "data-fk": "single", "aria-pressed": String(!on), text: "Attempt " + attemptNumber(run, v), onclick: () => ((ui.compare = false), changed()) }),
+                h("button", { type: "button", "data-fk": "compare", "aria-pressed": String(Boolean(on)), text: "Compare with " + n, onclick: () => ((ui.compare = true), changed()) }),
+              )
+            : reason && !reason.startsWith("Loading")
+              ? h("span", { class: "hint cmp-off", title: reason, text: "No comparison" })
+              : null,
         ),
         on ? compareView(run, v, att, prev, compare) : media(att, "stage"),
-        !compare && reason && !reason.startsWith("Loading") ? h("div", { class: "note-line", text: "Compare unavailable: " + reason }) : null,
         !on ? stageNote(att) : null,
         !on ? extraFiles(att) : null,
       );
@@ -809,7 +803,7 @@ export function createVisits(ctx) {
     return h(
       "section",
       { class: "stage", "aria-label": att.title },
-      h("div", { class: "cap" }, relTag(att.relation), h("b", { text: att.title }), h("span", { class: "hint", text: describe(att) }), att.relation !== "made" ? madeLink(att) : null),
+      h("div", { class: "cap" }, h("div", { class: "cap-text" }, h("b", { text: att.title }), h("span", { class: "hint", text: describe(att) })), att.relation !== "made" ? [relTag(att.relation), h("span", { class: "grow" }), madeLink(att)] : null),
       media(att, "stage"),
       stageNote(att),
       extraFiles(att),
@@ -818,41 +812,34 @@ export function createVisits(ctx) {
 
   function stageNote(att) {
     const n = noteText(att);
-    return n ? h("div", { class: "note-line" }, h("b", { text: "Note · " }), n) : null;
+    return n ? h("div", { class: "note-line" }, h("b", { text: "Note" }), " ", n) : null;
   }
 
+  /** Called runs as a gallery of what each one published. */
   function childGrid(run, v) {
     const kids = (v.children ?? []).map(ctx.runById).filter(Boolean);
     if (!kids.length) return null;
-    const step = S().workflows[run.workflow]?.steps.find((x) => x.id === v.step);
-    const forkNames = step?.kind === "fork" && step.forks.length === kids.length ? step.forks.map((f) => f.name) : null;
     const kstat = (k) => (k.status === "finished" ? "finished" : k.status === "waiting" ? "waiting" : k.status === "blocked" ? "blocked" : k.status === "cancelled" || k.status === "superseded" ? "other" : "active");
     const counts = { all: kids.length, finished: 0, active: 0, waiting: 0, blocked: 0, other: 0 };
     for (const k of kids) counts[kstat(k)]++;
     const shown = kids.filter((k) => ui.filter === "all" || kstat(k) === ui.filter);
-    const fb = (id, label) => (counts[id] || id === "all" ? h("button", { type: "button", "data-fk": "filter-" + id, "aria-pressed": String(ui.filter === id), onclick: () => ((ui.filter = id), changed()), text: label + " " + counts[id] }) : null);
-    const tile = (k, i) => {
+    const kinds = ["finished", "active", "waiting", "blocked"].filter((id) => counts[id]);
+    const fb = (id, label) => h("button", { type: "button", "data-fk": "filter-" + id, "aria-pressed": String(ui.filter === id), onclick: () => ((ui.filter = id), changed()), text: label + " " + counts[id] });
+    const tile = (k) => {
       const visits = k.visits.filter((x) => !x.superseded);
       const src = [...visits].reverse().find((x) => x.thumbnail);
-      const target = src?.thumbnail?.from ?? (src ? { run: k.id, n: src.n } : visits.at(-1) ? { run: k.id, n: visits.at(-1).n } : null);
+      const open = visits.at(-1);
+      const target = src?.thumbnail?.from ?? (src ? { run: k.id, n: src.n } : null);
       const t = src ? thumb(src.thumbnail.url) : null;
       const st = kstat(k);
-      const live = st === "active";
-      const total = visits.reduce((n, x) => n + (x.attachmentCount ?? 0), 0);
-      const name = forkNames?.[i] ?? (S().workflows[k.workflow]?.title ?? k.workflow) + (kids.length > 1 && !forkNames ? " #" + (i + 1) : "");
-      const srcRun = target ? ctx.runById(target.run) : null;
-      const srcVisit = srcRun?.visits.find((x) => x.n === target.n);
+      const name = ctx.runName(k);
+      const short = name.startsWith(v.title + " · ") ? name.slice(v.title.length + 3) : name;
+      const now = st !== "finished" && open && !open.ended ? open.title : null;
       return h(
         "a",
-        { class: "kid" + (live ? " kid-live" : ""), href: target ? visitHref(target.run, target.n) : "#/run/" + k.id },
-        t ? (t.status === "ok" ? h("img", { src: t.data, alt: src.thumbnail.label ?? "" }) : h("span", { class: "kid-ph" + (t.status === "loading" ? " loading" : ""), text: t.status === "error" ? "Preview unavailable" : "" })) : h("span", { class: "kid-ph", text: "Nothing attached yet" }),
-        h(
-          "span",
-          { class: "k" },
-          h("b", { text: name }),
-          h("span", { class: "k-row" }, chip(k.status === "finished" ? "finished" : st === "waiting" ? "waiting" : st === "blocked" ? "blocked" : st === "other" ? "superseded" : "active", st === "active" ? "In progress" : undefined), clip(total)),
-          src ? h("span", { class: "hint", text: (src.thumbnail.label ? src.thumbnail.label + " · " : "") + (srcVisit && srcRun ? ctx.stepTitle(S().workflows[srcRun.workflow], srcVisit.step) + " " + attemptLabel(srcRun, srcVisit) : "") + (live ? " · in progress" : "") }) : null,
-        ),
+        { class: "kid " + st, href: target ? visitHref(target.run, target.n) : "#/run/" + k.id },
+        h("span", { class: "kid-media" }, t ? (t.status === "ok" ? h("img", { src: t.data, alt: src.thumbnail.label ?? "" }) : h("span", { class: "kid-ph" + (t.status === "loading" ? " loading" : "") })) : h("span", { class: "kid-ph none", text: "Nothing yet" }), h("span", { class: "kid-state" }, chip(st === "other" ? "superseded" : st, st === "active" ? "In progress" : undefined))),
+        h("span", { class: "k" }, h("b", { text: short }), h("span", { class: "hint", text: now ? "Now at " + now : src?.thumbnail.label ?? "" })),
       );
     };
     return h(
@@ -861,48 +848,63 @@ export function createVisits(ctx) {
       h(
         "div",
         { class: "toolbar" },
-        h("b", { text: counts.finished + " of " + kids.length + " returned" }),
+        h("h2", { class: "label", text: counts.finished + " of " + kids.length + " returned" }),
         h("span", { class: "grow" }),
-        h("div", { class: "filters", role: "group", "aria-label": "Filter called runs" }, fb("all", "All"), fb("finished", "Finished"), fb("active", "In progress"), fb("waiting", "Waiting"), fb("blocked", "Blocked")),
+        kinds.length > 1 ? h("div", { class: "filters", role: "group", "aria-label": "Filter called runs" }, fb("all", "All"), kinds.map((id) => fb(id, { finished: "Finished", active: "In progress", waiting: "Waiting", blocked: "Blocked" }[id]))) : null,
       ),
-      h("p", { class: "hint", text: "Each tile shows what a called run published. It opens the visit that made it." }),
-      h("div", { class: "kids" }, shown.map((k) => tile(k, kids.indexOf(k)))),
+      h("div", { class: "kids" }, shown.map(tile)),
     );
   }
 
   function otherAttachments(run, v, list, staged) {
     const others = list.filter((a) => a !== staged);
+    if (!others.length) return null;
     const groups = ["made", "supplied", "reviewed"].map((rel) => [rel, others.filter((a) => a.relation === rel)]).filter(([, l]) => l.length);
     return groups.map(([rel, l]) => [
-      h("h3", { class: "section-label", text: GROUP_HEADING[rel] + " · " + l.length }),
-      l.map((a) =>
-        h(
-          "div",
-          { class: "attcard" },
-          h("div", { class: "top" }, relTag(a.relation), h("b", { text: a.title })),
-          h("span", { class: "hint", text: describe(a) }),
-          a.pres === "image" ? imageMedia(a.main, a.title, "side") : a.pres === "model" && a.preview ? imageMedia(a.preview, a.title + ", preview still", "side") : a.pres === "group" ? imageMedia(a.main, a.title + " · " + a.main.label, "side") : null,
-          h(
+      h("h2", { class: "label", text: GROUP_HEADING[rel] }),
+      h(
+        "div",
+        { class: "att-list" },
+        l.map((a) => {
+          const still = a.pres === "image" ? a.main : a.pres === "model" ? a.preview : a.pres === "group" ? a.main : null;
+          const show = () => ((ui.stage = a.id), (ui.compare = false), changed(), document.querySelector(".stagecol")?.scrollTo({ top: 0, behavior: "smooth" }));
+          return h(
             "div",
-            { class: "card-actions" },
-            a.pres !== "file" ? h("button", { type: "button", class: "link-button", text: a.pres === "model" ? "Show on stage to rotate" : "Show on stage", onclick: () => ((ui.stage = a.id), (ui.compare = false), changed(), document.querySelector(".stagecol")?.scrollTo({ top: 0, behavior: "smooth" })) }) : download(a.main),
+            { class: "attcard" },
+            a.pres !== "file"
+              ? h("button", { type: "button", class: "att-show", onclick: show, "aria-label": "Show " + a.title + " on the stage" }, still && !preState(still) ? imageMedia(still, "", "side") : h("span", { class: "att-ic", text: formatOf(a.main) }), h("span", { class: "att-t" }, h("b", { text: a.title }), h("span", { class: "hint", text: describe(a) })))
+              : h("div", { class: "att-show static" }, h("span", { class: "att-ic", text: formatOf(a.main) }), h("span", { class: "att-t" }, h("b", { text: a.title }), h("span", { class: "hint", text: describe(a) })), download(a.main)),
             a.relation !== "made" ? madeLink(a) : null,
-          ),
-        ),
+          );
+        }),
       ),
     ]);
   }
 
+  // Open visits already show their state in the header chip, banners and
+  // called runs; only a visit with nothing else to show says it is working.
+  function outcomeBlock(run, wf, v, list) {
+    if (!v.ended) {
+      if (v.waiting || v.children?.length || list.length) return null;
+      return h("div", { class: "outcome-block" }, h("span", { class: "label", text: "Status" }), h("p", { text: (v.owner ? v.owner + " is working on it" : "Working on it") + " · nothing published yet" }));
+    }
+    const next = v.next && v.next !== "@end" ? h("button", { type: "button", class: "link-button", text: ctx.stepTitle(wf, v.next), onclick: () => ctx.backToRun(run.id, v.next) }) : h("span", { text: "End" });
+    return h(
+      "div",
+      { class: "outcome-block" },
+      h("span", { class: "label", text: "Outcome" }),
+      h("p", {}, v.outcome && v.outcome !== "done" ? h("span", { class: "outcome", text: v.outcome }) : h("span", { text: "Done" }), h("span", { class: "arrow", text: " → " }), next),
+    );
+  }
+
   function facts(run, wf, v, list) {
     const labels = list.filter((a) => a.labels.length);
-    const kids = (v.children ?? []).map(ctx.runById).filter(Boolean);
-    return [
-      h("h3", { class: "section-label", text: "Facts" }),
+    return disclose(
+      "visit-facts",
+      "Details",
       h(
         "dl",
         { class: "facts" },
-        h("dt", { text: "Outcome" }),
-        h("dd", {}, v.ended ? [v.outcome ? h("span", { class: "outcome", text: v.outcome }) : "Done", " → ", v.next && v.next !== "@end" ? h("button", { type: "button", class: "link-button", text: ctx.stepTitle(wf, v.next), onclick: () => ctx.backToRun(run.id, v.next) }) : "End"] : v.waiting ? "Waiting" : v.children?.length ? "Following called runs" : "In progress"),
         labels.map((a) => [h("dt", { text: a.label }), h("dd", { text: a.labels.join(" · ") })]),
         h("dt", { text: v.ended ? "Took" : "Open for" }),
         h("dd", { text: span(v.started, v.ended) }),
@@ -911,45 +913,44 @@ export function createVisits(ctx) {
         v.owner ? [h("dt", { text: "Owner" }), h("dd", { text: v.owner })] : null,
         v.waits && !v.waiting ? [h("dt", { text: "Waited" }), h("dd", { text: plural(v.waits, "time") })] : null,
         v.checkFailures ? [h("dt", { text: "Check failed" }), h("dd", { text: plural(v.checkFailures, "time") })] : null,
-        kids.length ? [h("dt", { text: "Called runs" }), h("dd", {}, h("div", { class: "links" }, ctx.kidLinks(v.children)))] : null,
+        run.parent ? [h("dt", { text: "Workflow" }), h("dd", { text: S().workflows[run.workflow]?.title ?? run.workflow })] : null,
+        h("dt", { text: "Visit" }),
+        h("dd", { class: "mono", text: "#" + v.n }),
       ),
-    ];
+    );
   }
 
   function technical(run, v, list) {
     if (!list.length) return null;
-    return h(
-      "details",
-      { class: "tech" },
-      h("summary", { text: "Technical details" }),
-      h(
-        "dl",
-        {},
-        list.map((a) => [
-          h("dt", { text: a.title }),
-          h(
-            "dd",
-            {},
-            h("div", { class: "mono", text: a.type + (a.record ? " · " + a.record : "") }),
-            a.artifacts.map((x) => h("div", { class: "mono faint", text: [x.slot, x.role, x.mediaType, bytes(x.size), x.digest, x.state !== "available" ? x.state : null].filter(Boolean).join(" · ") })),
-            !a.toolUrl ? h("div", { class: "faint", text: "No tool link for this record from this viewer." }) : null,
-          ),
-        ]),
-      ),
-      metadataDownload(run, v, list),
+    return disclose(
+      "visit-tech",
+      "Technical details",
+      [
+        h(
+          "dl",
+          { class: "facts" },
+          list.map((a) => [
+            h("dt", { text: a.title }),
+            h(
+              "dd",
+              {},
+              h("div", { class: "mono", text: a.type + (a.record ? " · " + a.record : "") }),
+              a.artifacts.map((x) => h("div", { class: "mono faint", text: [x.slot, x.role, x.mediaType, bytes(x.size), x.digest, x.state !== "available" ? x.state : null].filter(Boolean).join(" · ") })),
+              !a.toolUrl ? h("div", { class: "faint", text: "No tool link for this record from this viewer." }) : null,
+            ),
+          ]),
+        ),
+        metadataDownload(run, v, list),
+      ],
+      { cls: "tech" },
     );
   }
 
   function header(run, wf, v, el) {
     const titleFocused = document.activeElement?.tagName === "H1" && el.contains(document.activeElement);
-    const sess = S();
     const path = ctx.chain(run);
-    const crumbs = h("nav", { class: "crumbs", "aria-label": "Visit path" });
-    path.forEach((r, i) => {
-      if (i) crumbs.append(h("span", { class: "sep", text: "›" }));
-      crumbs.append(h("a", { href: "#/run/" + r.id, text: sess.workflows[r.workflow]?.title ?? r.workflow }));
-    });
-    crumbs.append(h("span", { class: "sep", text: "›" }), h("span", { "aria-current": "page", text: "visit #" + v.n }));
+    const crumbs = h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/", text: "Home" }));
+    path.forEach((r) => crumbs.append(h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("a", { href: "#/run/" + r.id, text: ctx.runName(r) })));
     const list = attemptsOf(run, v.step);
     const i = list.indexOf(v);
     const total = attemptTotal(run, v.step);
@@ -958,29 +959,19 @@ export function createVisits(ctx) {
       const label = dir < 0 ? "Previous attempt" : "Next attempt";
       return to ? h("a", { class: "icon-button", href: visitHref(run.id, to.n), "aria-label": label, title: label }, icon(dir < 0 ? "back" : "next")) : h("span", { class: "icon-button disabled", "aria-hidden": "true" }, icon(dir < 0 ? "back" : "next"));
     };
-    const statusChip = v.superseded ? chip("superseded") : v.ended ? chip("plain", v.outcome ?? "done") : v.waiting ? chip("waiting") : chip(ctx.statusOf(run) === "blocked" ? "blocked" : "active", ctx.statusOf(run) === "blocked" ? "Blocked" : "In progress");
+    const statusChip = v.superseded ? chip("superseded") : v.ended ? null : v.waiting ? chip("waiting") : chip(ctx.statusOf(run) === "blocked" ? "blocked" : "active", ctx.statusOf(run) === "blocked" ? "Blocked" : "In progress");
     el.replaceChildren(
-      ...[
       crumbs,
       h(
         "div",
         { class: "title-row visit-title" },
-        arrow(-1),
-        h("h1", {}, ctx.stepTitle(wf, v.step), h("span", { class: "attempt", text: v.superseded ? " · replaced visit" : " · attempt " + attemptNumber(run, v) + (total > 1 ? " of " + total : "") })),
-        arrow(1),
+        h("h1", { text: ctx.stepTitle(wf, v.step) }),
         statusChip,
+        h("span", { class: "grow" }),
+        total > 1 || v.superseded
+          ? h("div", { class: "attempt-nav" }, arrow(-1), h("span", { class: "att-of", text: v.superseded ? "Replaced" : "Attempt " + attemptNumber(run, v) + " of " + total }), arrow(1))
+          : null,
       ),
-      h(
-        "p",
-        { class: "meta" },
-        h("span", { class: "mono", text: "visit #" + v.n }),
-        h("span", { text: (v.ended ? "took " : "open ") + span(v.started, v.ended) }),
-        v.owner ? h("span", { text: v.owner }) : null,
-        time(v.started, "began "),
-        clip(v.attachmentCount ?? 0),
-      ),
-      waitBanner(v),
-      ].filter(Boolean),
     );
     if (titleFocused) {
       const t = el.querySelector("h1");
@@ -1003,8 +994,8 @@ export function createVisits(ctx) {
       lastSig = null;
     }
     if (!run || !v) {
-      mounted.head.replaceChildren(h("nav", { class: "crumbs" }, run ? h("a", { href: "#/run/" + run.id, text: sess.workflows[run.workflow]?.title ?? "Run" }) : null));
-      mounted.main.replaceChildren(h("div", { class: "notice" }, h("h2", { text: "Visit not found" }), h("p", { text: "This run has no visit #" + n + "." }), run ? h("a", { href: "#/run/" + run.id, text: "Back to the run" }) : h("a", { href: "#/", text: "Workflows and runs" })));
+      mounted.head.replaceChildren(h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/", text: "Home" }), run ? [h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("a", { href: "#/run/" + run.id, text: ctx.runName(run) })] : null));
+      mounted.main.replaceChildren(h("div", { class: "notice" }, h("h2", { text: "Visit not found" }), h("p", { text: "This run has no visit #" + n + "." }), run ? h("a", { class: "btn", href: "#/run/" + run.id, text: "Back to the run" }) : h("a", { class: "btn", href: "#/", text: "Go home" })));
       mounted.side.replaceChildren();
       return;
     }
@@ -1016,12 +1007,12 @@ export function createVisits(ctx) {
     header(run, wf, v, mounted.head);
     const list = d.list ?? [];
     const staged = list.find((a) => a.id === ui.stage) ?? headlineOf(list);
-    const main = [whyLine(run, wf, v), childGrid(run, v), stage(run, v, d), attemptStrip(run, v)];
+    const main = [waitBanner(v), whyLine(run, wf, v), stage(run, v, d), attemptStrip(run, v), childGrid(run, v)];
     const side = [
-      !narrow() ? h("button", { type: "button", class: "back-link", onclick: () => ctx.backToRun(run.id, v.step, v.n) }, icon("back"), h("span", { text: "Back to diagram" })) : null,
+      outcomeBlock(run, wf, v, list),
       otherAttachments(run, v, list, staged),
+      list.some((a) => a.toolUrl) ? toolAction(list) : null,
       facts(run, wf, v, list),
-      list.some((a) => a.toolUrl) ? [h("h3", { class: "section-label", text: "Open elsewhere" }), toolAction(list)] : null,
       technical(run, v, list),
     ];
     const top = mounted.main.scrollTop;
@@ -1029,11 +1020,11 @@ export function createVisits(ctx) {
     // Live refreshes replace these nodes; keep keyboard focus where it was.
     const active = document.activeElement;
     const fk = active && (mounted.main.contains(active) || mounted.side.contains(active)) ? active.dataset?.fk : null;
-    // A visit that published nothing reads like today's visit row: one column.
+    // A visit that published nothing reads like a timeline row: one column.
     const bare = !list.length && d.status === "ok" && !(v.children ?? []).length;
     mounted.main.parentElement.classList.toggle("bare", bare);
     if (narrow() || bare) {
-      mounted.main.replaceChildren(...main.flat(Infinity).filter(Boolean), ...side.flat(Infinity).filter(Boolean));
+      mounted.main.replaceChildren(...main.flat(Infinity).filter(Boolean), h("div", { class: "side-stack" }, ...side.flat(Infinity).filter(Boolean)));
       mounted.side.replaceChildren();
     } else {
       mounted.main.replaceChildren(...main.flat(Infinity).filter(Boolean));
@@ -1048,28 +1039,8 @@ export function createVisits(ctx) {
     }
   }
 
-  // ---------- step inspector (level 1) ----------
-
-  /** Level-1 descriptions for a visit row: titles, type, size, relation. */
-  function rowDescriptions(run, v) {
-    if (!v.attachmentCount) return null;
-    const d = descriptorsFor(run.id, v);
-    if (d.status === "loading" && !d.list) return h("div", { class: "desc" }, h("span", { class: "hint", text: "Loading " + plural(v.attachmentCount, "attachment") + "…" }));
-    if (d.status === "error") return h("div", { class: "desc" }, h("span", { class: "hint", text: "Attachments couldn't be loaded." }));
-    return h("div", { class: "desc" }, (d.list ?? []).map(descLine));
-  }
-
-  function openAttemptButton(run, step) {
-    const list = run.visits.filter((v) => v.step === step && !v.superseded);
-    const latest = list.at(-1);
-    if (!latest) return null;
-    return h("a", { class: "primary open-attempt", href: visitHref(run.id, latest.n) }, h("span", { text: "Open attempt " + list.length + (list.length > 1 ? " of " + list.length : "") }), icon("next"));
-  }
-
   return {
     render,
-    rowDescriptions,
-    openAttemptButton,
     actionButton,
     waitBanner,
     thumb,
