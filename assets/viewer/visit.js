@@ -682,7 +682,7 @@ export function createVisits(ctx) {
     const t = x.thumbnail ? thumb(x.thumbnail.url) : null;
     return h(
       "a",
-      { class: "tile" + (x.superseded ? " superseded" : ""), "data-fk": "tile-" + x.n, href: visitHref(run.id, x.n), "aria-current": x === v ? "true" : undefined, "data-n": x.n, "aria-label": (x.superseded ? "Replaced visit" : "Attempt " + attemptNumber(run, x)) + (tileNote(run, x) ? ", " + tileNote(run, x) : "") },
+      { class: "tile" + (x.superseded ? " superseded" : ""), "data-fk": "tile-" + x.n, href: visitHref(run.id, x.n), "aria-current": x === v ? "true" : undefined, "data-n": x.n, "aria-description": x.superseded ? "Replaced visit" : "Workflow step attempt" },
       t ? (t.status === "ok" ? h("img", { src: t.data, alt: "" }) : h("span", { class: "thumb-ph" + (t.status === "loading" ? " loading" : "") })) : null,
       h("span", { class: "a", text: x.superseded ? "Replaced" : String(attemptNumber(run, x)) }),
       h("span", { class: "o", text: tileNote(run, x) }),
