@@ -12,6 +12,7 @@ export type RunStatus =
 
 export interface RunSummaryDTO {
   id: string;
+  name?: string;
   workflow: string;
   title: string;
   status: RunStatus;
@@ -97,6 +98,7 @@ export interface VisitDTO {
 
 export interface RunDTO {
   id: string;
+  name?: string;
   parent: string | null;
   workflow: string;
   status: RunStatus;

@@ -97,9 +97,11 @@ export function start(
   defs: Session["definitions"],
   file: string,
   inputs: Fields,
-  name?: string,
+  startName?: string,
+  runName?: string,
 ): Session {
-  const root = newRun(defs[file], inputs, undefined, name);
+  const root = newRun(defs[file], inputs, undefined, startName);
+  if (runName !== undefined) root.name = runName;
   return {
     id: root.id,
     created: now(),
@@ -465,7 +467,7 @@ export function report(
 
 export function view(s: Session, id = s.id, target?: string) {
   const inspected = s.runs[id];
-  const base = { run: id, root: s.id, workflow: inspected.file };
+  const base = { run: id, root: s.id, name: inspected.name, workflow: inspected.file };
   if (s.displaced?.length && !s.finished) {
     const held = s.displaced.map((ref) => {
       const v = s.runs[ref.run].visits.find((v) => v.id === ref.visit)!;
@@ -546,6 +548,7 @@ export function history(s: Session, id: string) {
   requireThat(run, "Unknown run: " + id);
   return {
     run: run.id,
+    name: run.name,
     workflow: run.file,
     parent: run.parent,
     inputs: run.inputs,

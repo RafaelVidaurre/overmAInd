@@ -7,19 +7,19 @@ overmAInd is a local CLI for following workflows written in Markdown. An agent i
 With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install the current release:
 
 ```sh
-npx skills add RafaelVidaurre/overmAInd@v0.8.0
+npx skills add RafaelVidaurre/overmAInd@v0.9.0
 ```
 
 Select `overmaind-author`, `overmaind-run`, or both, and choose your agent. Then ask **“Use overmaind-author to create a draft workflow”** or **“Use overmaind-run to follow the draft workflow.”** Each skill includes the built CLI. The first invocation can fetch runtime dependencies into npm's cache. Workflows and run state belong to the project where the agent runs the command.
 
-You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.8.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
+You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.9.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
 
 ### Standalone terminal command
 
 To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.8.0/overmaind-0.8.0.tgz
+npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.9.0/overmaind-0.9.0.tgz
 overmaind --version
 ```
 
@@ -29,7 +29,7 @@ Choose a tag from the [release notes](https://github.com/RafaelVidaurre/overmAIn
 
 Each installed skill runs a release-specific CLI archive so npm caches different releases separately. Use its documented command prefix with `--version` to see the active runtime. `overmaind --version` reports the standalone executable on your PATH. Restart a running viewer after updating it, then refresh any open viewer tabs.
 
-Version 0.8.0 can resume runs created by 0.1.0 through 0.7.3, including outstanding visit claims. The first successful write or an explicit `overmaind migrate` upgrades storage to format 3. Stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
+Version 0.9.0 can resume runs created by 0.1.0 through 0.8.0, including outstanding visit claims. The first successful write or an explicit `overmaind migrate` upgrades storage to format 3. Stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
 
 ## Use it in your project
 
@@ -62,7 +62,7 @@ To drive the workflow yourself:
 
 ```sh
 overmaind validate draft
-overmaind start draft
+overmaind start draft --name "Spring launch announcement"
 ```
 
 Each reply gives you the next instructions and a completion command. Add `--result '{"draft":"Join us for the team demo on Friday at noon. Bring your questions."}'` to the first completion command so Proofread receives the text. Open `overmaind viewer` in a second terminal in the project to watch the run. The [revision example](docs/examples/revise-a-draft.md) adds an evaluation and a loop.
@@ -170,7 +170,8 @@ For a check with named outcomes, also declare `outcomes`, exit 0, and print one 
 
 | Command | What it gives the caller |
 | --- | --- |
-| `start WORKFLOW [--start NAME] --input JSON` | New run and first work after automatic routing |
+| `rename RUN "New name"` | Name an existing run, including a finished one |
+| `start WORKFLOW [--name TEXT] [--start NAME] --input JSON` | New run and first work after automatic routing |
 | `done RUN VISIT --claim KEY --outcome NAME --result JSON` | Next work, wait reason, or finished outputs |
 | `wait RUN VISIT --claim KEY --reason TEXT` | Recorded wait for a human, external result, or other dependency. Complete the same visit when ready. |
 | `status RUN` | Last recorded state without executing checks |

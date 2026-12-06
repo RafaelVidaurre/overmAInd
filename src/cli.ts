@@ -60,7 +60,7 @@ const help = `overmAInd · follow a Markdown workflow
   skills [run|author]               Locate agent skills or read one
   show WORKFLOW                    Read instructions, outcomes and routes
   validate [WORKFLOW]              Check definitions and references
-  start WORKFLOW [--start NAME] [--input JSON]
+  start WORKFLOW [--name TEXT] [--start NAME] [--input JSON]
                                    Start a local run and get the next instructions
   extensions list                  Inspect enabled result types
   artifacts stage --manifest @FILE [--dry-run]
@@ -69,6 +69,7 @@ const help = `overmAInd · follow a Markdown workflow
                                    Add a staged result to an exact completed visit
   migrate                          Upgrade this project’s run storage without advancing runs
   runs                             List local runs
+  rename RUN NAME                  Set a display name for a new or past run
   status RUN                       Inspect the last recorded state
   resume RUN [--agent NAME]         Acquire one available visit and return instructions
   next RUN                         Alias for resume; --claim KEY reopens held work
@@ -144,10 +145,11 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
   skills: { min: 0, max: 1 },
   show: { min: 1, max: 1 },
   validate: { min: 0, max: 1 },
-  start: { min: 1, max: 1, flags: ["input", "agent", "start"] },
+  start: { min: 1, max: 1, flags: ["input", "agent", "start", "name"] },
   extensions: { min: 1, max: 1 },
   artifacts: { min: 1, max: 3, flags: ["manifest", "dry-run", "publication", "relation"] },
   runs: { min: 0, max: 0 },
+  rename: { min: 2, max: 2 },
   migrate: { min: 0, max: 0 },
   status: { min: 1, max: 1 },
   next: { min: 1, max: 1, flags: ["agent", "visit", "claim"] },
@@ -202,6 +204,7 @@ function main() {
       help: { type: "boolean", short: "h" },
       input: { type: "string" },
       start: { type: "string" },
+      name: { type: "string" },
       agent: { type: "string" },
       visit: { type: "string" },
       claim: { type: "string" },
@@ -292,6 +295,8 @@ function main() {
       requireThat(args[0] === "stage" && args.length === 1 && values.manifest && !values.publication && !values.relation,
         "Use artifacts stage --manifest @FILE [--dry-run].");
   }
+  const nameArg = cmd === "rename" ? args[1] : values.name;
+  const runName = nameArg === undefined ? undefined : shortText(nameArg, "run name").trim();
   const reference = publicationRef(values.publication, values.relation);
   requireThat(!(values.processing && (values.approval || values["action-url"])),
     "--processing cannot be combined with --approval or a human action URL.");
@@ -500,7 +505,7 @@ function main() {
             const inputs = json(values.input, {});
             requireThat(fields(inputs), "--input must be a JSON object.");
             const file = fileFor(args[0]);
-            return start(lib.graph(file), file, inputs, values.start);
+            return start(lib.graph(file), file, inputs, values.start, runName);
           });
           yield* advance(session);
           const work = yield* attempt(() => acquire(session, values));
@@ -508,6 +513,14 @@ function main() {
           return work;
         }
         const session = yield* attempt(() => db.get(args[0]));
+        if (cmd === "rename") {
+          const run = session.runs[args[0]];
+          if (run.name !== runName) {
+            run.name = runName;
+            yield* attempt(() => db.save(session));
+          }
+          return { run: run.id, name: run.name, workflow: run.file };
+        }
         yield* attempt(() =>
           requireThat(
             args[0] === session.id,

@@ -12,6 +12,7 @@ import { attachOrbitControls, createModelView, createOrbit, LIMITS, ModelError, 
 import { bytes, chip, disclose, externalUrl, h, icon, localPath, narrow, plural, span, time } from "/assets/ui.js";
 
 export const visitHref = (run, n) => "#/run/" + run + "/visit/" + n;
+const named = (run) => typeof run?.name === "string" && run.name.trim() !== "";
 
 const RASTER_LIMIT = 20 * 1024 * 1024;
 const TEXT_LIMIT = 64 * 1024;
@@ -1127,7 +1128,8 @@ export function createVisits(ctx) {
           { class: "visit-name" },
           h("h1", { text: title }),
           // A reused workflow's step names are its own; say whose they are.
-          run.parent ? h("p", { class: "visit-step" }, h("span", { class: "visit-wf", text: (wf?.title ?? run.workflow) + " › " }), h("span", { text: ctx.stepTitle(wf, v.step) })) : null,
+          // A named call keeps its calling stage here, since its name took the title.
+          run.parent ? h("p", { class: "visit-step" }, h("span", { class: "visit-wf", text: (named(run) && run.callTitle && run.callTitle !== title ? run.callTitle + " · " : "") + (wf?.title ?? run.workflow) + " › " }), h("span", { text: ctx.stepTitle(wf, v.step) })) : null,
           // A call's page explains what the calling step is for.
           !run.parent && step?.call && step.summary ? h("p", { class: "visit-step", text: step.summary }) : null,
         ),

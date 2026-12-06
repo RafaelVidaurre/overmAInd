@@ -126,6 +126,8 @@ export interface Visit {
 
 export interface Run {
   id: string;
+  /** Optional public display name for this instance. Commands still use its ID. */
+  name?: string;
   file: string;
   parent?: string;
   inputs: Fields;

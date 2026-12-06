@@ -248,7 +248,7 @@ test("viewer follows a live run with routes, loops and parallel children without
   const { project, cli, viewer } = await fixture(t);
   await writeFile(join(project, ".overmaind/workflows/release.md"), RELEASE);
   await writeFile(join(project, ".overmaind/workflows/asset.md"), ASSET);
-  const plan = await cli("start", "release", "--input", '{"assets":["rock","tree","bush"]}');
+  const plan = await cli("start", "release", "--name", "Spring scenery", "--input", '{"assets":["rock","tree","bush"]}');
   const base = await viewer();
   const stream = events(base);
   t.after(stream.close);
@@ -267,6 +267,7 @@ test("viewer follows a live run with routes, loops and parallel children without
     );
   const first = await done(plan);
   assert.notEqual(await stream.next(2), initial, "a commit produces a change event");
+  await cli("rename", first.activeRun, "Marsh shoreline");
   const second = await cli("resume", plan.run, "--agent", "builder-2");
   await cli(
     "wait",
@@ -304,6 +305,9 @@ test("viewer follows a live run with routes, loops and parallel children without
 
   const root = body.runs.find((r) => r.id === plan.run);
   const children = body.runs.filter((r) => r.parent === plan.run);
+  assert.equal(root.name, "Spring scenery");
+  assert.equal(children.find(c => c.id === first.activeRun).name, "Marsh shoreline");
+  assert.equal(children.find(c => c.id !== first.activeRun).name, undefined);
   assert.equal(children.length, 2, "parallel limit starts two of three children");
   assert.deepEqual(children.map((c) => c.parentVisit), [2, 2]);
   assert.deepEqual(children.map((c) => c.callTitle), ["Build assets · Item 1", "Build assets · Item 2"]);
@@ -319,6 +323,8 @@ test("viewer follows a live run with routes, loops and parallel children without
 
   const summary = (await getJSON(base, "/api/runs")).body;
   assert.equal(summary.length, 1);
+  assert.equal(summary[0].name, "Spring scenery");
+  assert.equal(summary[0].title, "Release a batch");
   assert.deepEqual(summary[0].current.map((c) => c.callTitle), children.map((c) => c.callTitle));
   assert.deepEqual(
     summary[0].current.map((c) => c.step),

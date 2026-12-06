@@ -140,6 +140,7 @@ function runDTO(db: DatabaseSync, project: string, session: Session, run: Run): 
   const origin = callOrigin(session, run);
   return {
     id: run.id,
+    name: run.name,
     parent: run.parent ?? null,
     workflow: run.file,
     status,
@@ -179,6 +180,7 @@ function summary(session: Session): RunSummaryDTO {
   return {
     id: session.id,
     workflow: root.file,
+    name: root.name,
     title: flow?.title ?? root.file,
     status: sessionStatus(session),
     created: session.created,

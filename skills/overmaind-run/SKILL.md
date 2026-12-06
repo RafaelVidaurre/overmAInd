@@ -6,10 +6,10 @@ description: Start, inspect, resume, or hand off a project workflow using the ov
 Use Node.js 24+ and run commands from the user's project. Invoke this skill’s bundled CLI for every command, including the arguments returned for the next step. This keeps the instructions and runtime on the same release. Replace `SKILL_DIR` with the absolute directory containing this SKILL.md:
 
 ```sh
-npx --yes --prefer-offline --package="SKILL_DIR/assets/overmaind-0.8.0.tgz" -- overmaind runs --json
+npx --yes --prefer-offline --package="SKILL_DIR/assets/overmaind-0.9.0.tgz" -- overmaind runs --json
 ```
 
-**Pick up the right run.** For new work, use `list`, `show NAME`, then `start NAME --input JSON --agent LABEL`. When `list` shows several starts for a workflow, pick the one that matches what the person has and add `--start START`; supply exactly the inputs that start lists. For ongoing work, use `runs` and `status RUN` to identify it, then `resume RUN --agent LABEL`. Use the original project and machine. If the run used a custom `OVERMAIND_STATE_DIR`, the successor needs that location too.
+**Pick up the right run.** For new work, use `list`, `show NAME`, then `start WORKFLOW --name "Run name" --input JSON --agent LABEL`. Give each new run a short, recognizable name taken from the subject or deliverable in the brief, such as `Spring launch announcement`. Use a name suitable for the project viewer. To name or correct an existing run, use `rename RUN "Run name"`. Use the run ID for subsequent commands. When `list` shows several starts for a workflow, pick the one that matches what the person has and add `--start START`; supply exactly the inputs that start lists. For ongoing work, use `runs` and `status RUN` to identify it, then `resume RUN --agent LABEL`. Use the original project and machine. If the run used a custom `OVERMAIND_STATE_DIR`, the successor needs that location too.
 
 **Follow the response.** Perform the instructions when the response grants you a `claim`. Read the inputs, previous result, and handoff notes. Submit the returned `command` as individual arguments, adding the chosen `--outcome` and JSON `--result`. Each completion returns the next work or the final outputs. Keep the claim in your session. While you hold it, `next RUN --claim KEY` refreshes your instructions.
 

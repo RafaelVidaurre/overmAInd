@@ -156,7 +156,9 @@ class Repository {
   list() {
     return this.db
       .prepare(
-        "SELECT id,workflow,updated,finished FROM sessions ORDER BY updated DESC",
+        `SELECT id,workflow,updated,finished,
+                json_extract(body, '$.runs."' || id || '".name') AS name
+         FROM sessions ORDER BY updated DESC`,
       )
       .all();
   }

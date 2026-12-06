@@ -72,6 +72,7 @@ A call or fork visit shows what came back from its children, so a batch reads as
 - Fork branches are labelled by branch name. One branch's attachments never appear under another branch.
 - If several visits in a child reference the same record (Generate made it, Compare reviewed it), the parent shows it once and links to the visit that made it. The *Reviewed by* references sit under the tile's details.
 - A run card in the list counts attachments across the tree (`📎 12`), and clicking it lands on the run page as today.
+- On the run page, open work keeps the Now band above the diagram, with its actions. Once nothing is open, the band is gone and the diagram starts right under the title row. The newest published thumbnail becomes one compact link beside the run's status chip. It shows the thumbnail, the label and a chevron, and it opens the exact attempt that published it. With nothing published there is no link. How the run started, when it began and ended, and its last step sit behind the clock control in the title row.
 
 ## When something is missing
 

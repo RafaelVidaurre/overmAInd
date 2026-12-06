@@ -40,6 +40,31 @@ async function fixture(t) {
   };
 }
 
+test("run names identify instances and can change after completion without touching work", async (t) => {
+  const { cli, write } = await fixture(t);
+  await write("flow.md", "# Editorial\n\n## Write\n\nWrite the draft.");
+  await assert.rejects(cli("start", "flow.md", "--name", " "), /run name/);
+  const a = await cli("start", "flow.md", "--name", "Spring launch");
+  const b = await cli("start", "flow.md");
+  assert.equal(a.name, "Spring launch");
+  assert.equal(b.name, undefined);
+  const before = await cli("history", a.run);
+  await cli("rename", a.run, "  Spring release  ");
+  assert.equal((await cli("resume", a.run, "--claim", a.claim)).name, "Spring release");
+  await cli("done", a.run, a.visit, "--claim", a.claim);
+  const closed = (await cli("runs")).find(r => r.id === a.run);
+  await cli("rename", a.run, "Spring retrospective");
+  await assert.rejects(cli("rename", a.run, "bad\nlabel"), /run name/);
+  const later = (await cli("runs")).find(r => r.id === a.run);
+  assert.equal(later.name, "Spring retrospective");
+  assert.equal(later.finished, closed.finished);
+  assert.equal((await cli("status", a.run)).status, "finished");
+  const history = await cli("history", a.run);
+  assert.equal(history.name, later.name);
+  assert.deepEqual(history.visits.map(v => v.id), before.visits.map(v => v.id));
+  assert.equal((await cli("history", b.run)).name, undefined);
+});
+
 test("single Markdown document, persistent loop visits, concurrent delivery and cleanup", async (t) => {
   const { project, cli } = await fixture(t);
   await cli("init");

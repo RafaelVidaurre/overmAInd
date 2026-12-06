@@ -240,10 +240,25 @@ const statusIn = (sess, run) => (run.id === sess.root ? sess.status : run.status
 const statusOf = (run) => statusIn(state.session, run);
 
 /** A child run is named by the step that called it; a root by its workflow. */
+// A run's own name, when an agent gave it one, comes first everywhere; the
+// workflow it runs is the quieter second label. Unnamed runs keep the caller's
+// title or the workflow title, as before.
+const ownName = (r) => (typeof r?.name === "string" && r.name.trim() ? r.name.trim() : null);
 function runName(run, sess = state.session) {
   if (!run) return "";
-  return run.callTitle ?? sess?.workflows[run.workflow]?.title ?? fileTitle(run.workflow);
+  return ownName(run) ?? run.callTitle ?? runWorkflowTitle(run, sess);
 }
+const runWorkflowTitle = (run, sess = state.session) => sess?.workflows[run.workflow]?.title ?? fileTitle(run.workflow);
+/** The workflow title to show under a named run, or null when it would repeat. */
+function runWorkflowNote(run, sess = state.session) {
+  const name = ownName(run);
+  if (!name) return null;
+  const wf = runWorkflowTitle(run, sess);
+  return wf && wf !== name ? wf : null;
+}
+// Run summaries carry `title` (the workflow's) and an optional `name`.
+const summaryName = (r) => ownName(r) ?? r.title;
+const summaryWorkflow = (r) => (ownName(r) && r.title && r.title !== ownName(r) ? r.title : null);
 const fileTitle = (file) => workflowEntry(file)?.title ?? file.split("/").pop().replace(/\.md$/, "");
 
 // ---------- open work ----------
@@ -677,8 +692,8 @@ function section(title, content, cls = "") {
 
 function attnCard(a) {
   const sess = a.sess;
-  const where = sess ? chain(a.run, sess).map((r) => runName(r, sess)) : [a.summary.title];
-  const title = a.visit ? (a.run.parent ? runName(a.run, sess) : a.visit.title) : a.summary.title;
+  const where = sess ? chain(a.run, sess).map((r) => runName(r, sess)) : [summaryName(a.summary)];
+  const title = a.visit ? (a.run.parent ? runName(a.run, sess) : a.visit.title) : summaryName(a.summary);
   const href = a.visit ? visitHref(a.run.id, a.visit.n) : "#/run/" + a.summary.id;
   const thumb = a.visit?.thumbnail?.url ?? (sess ? latestThumb(sess, a.run)?.url : null);
   const w = a.work ?? { key: "blocked", label: "Blocked", detail: blockedText(sess?.blocked ?? null) };
@@ -724,8 +739,9 @@ function runCard(r) {
     h(
       "span",
       { class: "rc-body" },
-      h("span", { class: "rc-top" }, h("b", { text: r.title })),
-      whereText ? h("span", { class: "rc-where", text: whereText }) : null,
+      h("span", { class: "rc-top" }, h("b", { text: summaryName(r) })),
+      // A named run's workflow leads the line that says where it is.
+      whereText || summaryWorkflow(r) ? h("span", { class: "rc-where" }, summaryWorkflow(r) ? h("span", { class: "rc-wf", text: summaryWorkflow(r) + (whereText ? " › " : "") }) : null, whereText) : null,
       h("span", { class: "rc-now w-" + key }, dot(key), h("span", { text: w ? w.label + (w.detail && !w.many && (key === "waiting" || key === "processing") ? " · " + w.detail : "") : STATUS_LABEL[r.status] })),
     ),
   );
@@ -739,7 +755,7 @@ function compactNames(names) {
 }
 
 function earlierRow(r) {
-  return h("li", {}, h("a", { class: "row-link", href: "#/run/" + r.id }, h("span", { class: "row-title", text: r.title }), chip(r.status), h("span", { class: "row-meta" }, time(r.finished ?? r.updated))));
+  return h("li", {}, h("a", { class: "row-link", href: "#/run/" + r.id }, h("span", { class: "row-title" }, h("span", { class: "row-name", text: summaryName(r) }), summaryWorkflow(r) ? h("span", { class: "run-wf", text: summaryWorkflow(r) }) : null), chip(r.status), h("span", { class: "row-meta" }, time(r.finished ?? r.updated))));
 }
 
 function workflowSection() {
@@ -886,7 +902,20 @@ function workflowOverview(def) {
           h(
             "ul",
             { class: "rows" },
-            runs.slice(0, 6).map((r) => h("li", {}, h("a", { class: "row-link", href: "#/run/" + r.id, title: "Run " + r.id }, chip(r.status), h("span", { class: "row-title" }, time(r.created, "began ")), h("span", { class: "row-meta" }, isLive(r) ? time(r.updated, "updated ") : null)))),
+            // Every run here shares this workflow, so a named run shows only its name.
+            runs.slice(0, 6).map((r) =>
+              h(
+                "li",
+                {},
+                h(
+                  "a",
+                  { class: "row-link", href: "#/run/" + r.id, title: "Run " + r.id },
+                  chip(r.status),
+                  ownName(r) ? h("span", { class: "row-title row-name", text: ownName(r) }) : h("span", { class: "row-title" }, time(r.created, "began ")),
+                  h("span", { class: "row-meta" }, ownName(r) ? time(r.created, "began ") : null, ownName(r) && isLive(r) ? " · " : null, isLive(r) ? time(r.updated, "updated ") : null),
+                ),
+              ),
+            ),
           ),
         ]
       : null,
@@ -904,7 +933,9 @@ function workflowOverview(def) {
 // ---------- run page ----------
 
 function renderRunHead(run, wf) {
-  const sess = state.session;
+  const previousInfo = mounted.head.querySelector(".run-info");
+  const sameRun = previousInfo?.dataset.run === run.id;
+  const restoreInfoFocus = sameRun && previousInfo.contains(document.activeElement);
   const path = chain(run);
   const status = statusOf(run);
   const crumbs = h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/", text: "Home" }));
@@ -929,27 +960,41 @@ function renderRunHead(run, wf) {
         ),
         callerInputs(run, wf),
       ]
-    : start?.description
-      ? h("p", { class: "subtitle", text: "Started: " + start.description })
-      : null;
+    : null;
   mounted.head.replaceChildren(
     ...[crumbs,
     h(
       "div",
       { class: "title-row" },
-      h("h1", { text: runName(run) }),
-      // Open work is described by the Now card; the header names only ends and problems.
-      status === "active" || status === "waiting" ? null : chip(status),
-      h("span", { class: "grow" }),
+      // A named run shows the workflow it runs beside its name, quieter; a
+      // called run says it in its caller line instead. On a phone the pair
+      // shares one line, the workflow giving up width before the name.
       h(
         "span",
-        { class: "head-meta" },
-        run.visits[0] ? time(run.visits[0].started, "began ") : null,
-        caller ? null : h("a", { href: workflowHref(run.workflow), class: "quiet-link", title: "Open the definition of " + (wf?.title ?? run.workflow) }, icon("doc"), h("span", { text: "Definition" })),
+        { class: "head-name" },
+        h("h1", { text: runName(run) }),
+        !caller && runWorkflowNote(run) ? h("a", { class: "run-wf head-wf", href: workflowHref(run.workflow), title: "Open the definition of " + runWorkflowNote(run) }, icon("doc"), h("span", { text: runWorkflowNote(run) })) : null,
+      ),
+      // Open work is described by the Now card; the header names only ends and problems.
+      status === "active" || status === "waiting" ? null : chip(status),
+      // The result link and the run's icons wrap together, never apart.
+      h(
+        "span",
+        { class: "head-tail" },
+        // A run with nothing open links its result here; renderNow fills it.
+        h("span", { class: "head-result-slot" }),
+        h("span", { class: "grow" }),
+        h(
+          "span",
+          { class: "head-meta" },
+          runInfo(run, wf, start, status, sameRun && previousInfo.open),
+          caller || runWorkflowNote(run) ? null : h("a", { href: workflowHref(run.workflow), class: "quiet-link", title: "Open the definition of " + (wf?.title ?? run.workflow) }, icon("doc"), h("span", { class: "label-text", text: "Definition" })),
+        ),
       ),
     ),
     subtitle].flat().filter(Boolean),
   );
+  if (restoreInfoFocus) mounted.head.querySelector(".run-info > summary")?.focus({ preventScroll: true });
   document.title = runName(run) + (status === "active" || status === "waiting" ? "" : " · " + STATUS_LABEL[status]) + " · overmAInd";
 }
 
@@ -961,53 +1006,80 @@ function renderNow() {
   const status = statusOf(run);
   const items = frontier(sess, run);
   const el = mounted.now;
+  const slot = mounted.head.querySelector(".head-result-slot");
+  // Nothing open: the Now band gives its space to the diagram, and the result
+  // becomes one link beside the run's status in the header.
   if (!items.length) {
-    el.className = "now " + (status === "finished" ? "finished" : "idle");
-    el.replaceChildren(resultCard(sess, run, status));
+    el.hidden = true;
+    el.replaceChildren();
+    slot?.replaceChildren(...[headResult(sess, run, status)].filter(Boolean));
     return;
   }
+  slot?.replaceChildren();
+  el.hidden = false;
   const [first, ...rest] = items;
   el.className = "now w-" + first.status;
   el.replaceChildren(...[nowCard(first, run, true), rest.length ? disclose("now-more:" + run.id, "Also open · " + rest.length, h("div", { class: "now-rest" }, rest.map((f) => nowCard(f, run, false))), { cls: "now-more" }) : null].filter(Boolean));
 }
 
 /**
- * A run with nothing open shows what it produced. The header already names the
- * run's status, so the card names the result: one link to the exact attempt
- * that published it, or a plain line when nothing was published.
+ * A run with nothing open links what it produced: one compact link to the
+ * exact attempt that published it. The status chip beside it already says the
+ * run ended; with nothing published there is no link, and the run details say
+ * which step came last.
  */
-function resultCard(sess, run, status) {
-  const last = liveVisits(run).at(-1);
+function headResult(sess, run, status) {
   const res = latestThumb(sess, run);
-  const done = status === "finished";
-  if (!res) {
-    return h(
-      "div",
-      { class: "now-card result empty" },
-      h("span", { class: "result-icon", "aria-hidden": "true" }, icon(done ? "check" : "info")),
-      h(
-        "div",
-        { class: "now-body" },
-        h("h2", { text: done ? "All steps are done" : "No step is open" }),
-        last ? h("p", { class: "result-meta" }, h("span", { text: (done ? "Last step: " : "Stopped after ") + last.title }), last.ended ? h("span", { class: "sep", text: "\u00a0·\u00a0" }) : null, last.ended ? time(last.ended) : null) : null,
-      ),
-    );
-  }
+  if (!res) return null;
   const from = res.step?.title;
+  // A short action, not the publication's title: that title often repeats the
+  // run's own identity and reads as another run. The title stays in the
+  // tooltip and the accessible name.
+  const action = status === "finished" ? "Open result" : "Latest result";
+  const full = res.label + (from ? ", from " + from : "");
   return h(
     "a",
-    { class: "now-card result", href: res.href, "aria-label": (done ? "Open the result, " : "Open the latest result, ") + res.label + (from ? ", from " + from : "") },
-    h("span", { class: "now-thumb" }, thumbImg(res.url, "")),
-    h(
-      "span",
-      { class: "now-body" },
-      h("span", { class: "result-kicker", text: done ? "Result" : "Latest result" }),
-      h("span", { class: "result-name", text: res.label }),
-      from || res.at ? h("span", { class: "result-meta" }, from ? h("span", { class: "result-from", text: "from " + from }) : null, from && res.at ? h("span", { class: "sep", text: "\u00a0·\u00a0" }) : null, res.at ? time(res.at) : null) : null,
-    ),
-    h("span", { class: "result-go", "aria-hidden": "true" }, h("span", { class: "result-go-label", text: "Open" }), icon("next")),
+    { class: "head-result", href: res.href, title: full + " · opens the attempt that published it", "aria-label": action + ": " + full },
+    h("span", { class: "head-result-thumb" }, thumbImg(res.url, "")),
+    h("span", { class: "head-result-name", text: action }),
+    icon("next"),
   );
 }
+
+/** When and how the run began and ended, on demand. */
+function runInfo(run, wf, start, status, isOpen) {
+  const first = run.visits[0];
+  if (!first) return null;
+  const last = liveVisits(run).at(-1);
+  const sess = state.session;
+  const ended = status === "finished" || status === "cancelled" ? (run.id === sess.root ? sess.finished : null) ?? last?.ended ?? null : null;
+  const startText = start?.description ?? start?.name ?? (wf?.starts?.length > 1 && run.start ? run.start : null);
+  const rows = [
+    startText ? ["Started", h("span", { text: startText })] : null,
+    ["Began", h("span", {}, time(first.started), " · " + new Date(first.started).toLocaleString())],
+    ended ? [status === "finished" ? "Finished" : "Ended", h("span", {}, time(ended), " · took " + span(first.started, ended))] : null,
+    last && !openVisit(run) ? [status === "finished" ? "Last step" : "Stopped after", h("span", { text: last.title })] : null,
+    ["Visits", h("span", { text: String(liveVisits(run).length) })],
+  ].filter(Boolean);
+  const d = h(
+    "details",
+    { class: "run-info", "data-run": run.id, open: isOpen || undefined },
+    h("summary", { "aria-label": "Run details" }, icon("clock"), h("span", { class: "label-text" }, time(first.started, "began ")), icon("next", "chev")),
+    h("div", { class: "run-info-panel", role: "group", "aria-label": "Run details" }, h("dl", { class: "facts" }, rows.map(([k, v]) => [h("dt", { text: k }), h("dd", {}, v)]))),
+  );
+  d.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && d.open) {
+      d.open = false;
+      d.querySelector("summary").focus();
+    }
+  });
+  return d;
+}
+
+// A run-details panel closes when the reader clicks elsewhere.
+document.addEventListener("click", (e) => {
+  for (const d of document.querySelectorAll("details.run-info[open]")) if (!d.contains(e.target)) d.open = false;
+});
 
 function nowCard(f, focus, big) {
   const sess = state.session;

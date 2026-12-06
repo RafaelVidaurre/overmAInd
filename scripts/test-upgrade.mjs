@@ -158,6 +158,15 @@ function testUpgrade(baseline) {
       readFileSync(join(project, "draft.md")),
       readFileSync(source),
     );
+    if (baseline === "v0.8.0") {
+      const named = cli("start", "draft.md", "--name", "Lunch announcement", "--input", '{"brief":"Announce lunch"}');
+      installed = join(project, oldName);
+      const next = cli(...named.command, "--result", '{"draft":"Lunch at noon."}');
+      installed = join(project, filename);
+      const status = cli("status", named.run);
+      assert.equal(status.name, "Lunch announcement");
+      assert.equal(status.visit, next.visit);
+    }
     console.log(
       `${baseline} → v${current}: existing history, wait, exclusive claim, loop and final output verified.`,
     );

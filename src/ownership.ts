@@ -129,6 +129,7 @@ export function acquire(
     if (!work.length) return view(s);
     return {
       run: s.id,
+      name: s.runs[s.id].name,
       workflow: s.runs[s.id].file,
       status: "busy",
       reason: "All ready visits have an owner.",

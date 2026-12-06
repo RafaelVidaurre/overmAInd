@@ -44,14 +44,14 @@ export function display(cmd: string, value: unknown): string {
       return (
         value
           .map((r) =>
-            [r.id, r.finished ? "closed" : "active", r.workflow].join("  "),
+            [r.name, r.id, r.finished ? "closed" : "active", r.workflow].filter(Boolean).join("  "),
           )
           .join("\n") || "No runs in this project."
       );
   }
   if (!fields(value) || typeof value.status !== "string") return pretty(value);
   const lines = [
-    String(value.workflow) + " · " + value.status,
+    [value.name, value.workflow, value.status].filter(Boolean).join(" · "),
     "Run " + value.run,
   ];
   if (value.activeRun && value.activeRun !== value.run)
