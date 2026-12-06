@@ -27,14 +27,12 @@
   </header>
   <aside id="list-pane" class="list-pane" aria-label="Workflows and runs">
     <div class="list-head">
-      <h1 id="list-title">Runs</h1>
       <div class="segmented" id="filters" role="group" aria-label="Show workflows or runs">
-        <button type="button" data-filter="workflows" aria-pressed="false">Workflows<span class="count"></span></button>
-        <button type="button" data-filter="live" aria-pressed="true">Live<span class="count"></span></button>
-        <button type="button" data-filter="all" aria-pressed="false">All<span class="count"></span></button>
+        <button type="button" data-filter="workflows" aria-pressed="true">Workflows<span class="count"></span></button>
+        <button type="button" data-filter="runs" aria-pressed="false">Runs<span class="count"></span></button>
       </div>
     </div>
-    <ul id="runs" class="runs"></ul>
+    <ul id="runs" class="cards"></ul>
   </aside>
   <main id="detail" class="detail" aria-live="off"></main>
 </div>

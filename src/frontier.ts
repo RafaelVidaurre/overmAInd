@@ -1,4 +1,4 @@
-import type { Run, Session, Step, Visit, Workflow } from "./model.js";
+import { entry, type Run, type Session, type Step, type Visit, type Workflow } from "./model.js";
 
 export const live = (run: Run) =>
   run.visits.filter((visit) => !visit.superseded);
@@ -15,7 +15,7 @@ export function cursor(session: Session, run: Run): Cursor {
   const flow = session.definitions[run.file];
   const last = run.visits.findLast((v) => !v.superseded);
   const visit = last?.ended ? undefined : last;
-  const id = last ? (last.ended ? last.next : last.step) : flow.steps[0].id;
+  const id = last ? (last.ended ? last.next : last.step) : entry(flow, run.start).step;
   return { flow, run, visit, step: flow.steps.find((s) => s.id === id) };
 }
 

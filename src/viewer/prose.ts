@@ -108,3 +108,12 @@ export function summary(source: string, max = 240): string {
   const text = first ? toString(first).replace(/\s+/g, " ").trim() : "";
   return text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text;
 }
+
+/** The opening sentence of a step's instructions, for a one-line preview. */
+export function lead(source: string, max = 150): string {
+  const text = summary(source, 600);
+  const sentence = /^(.+?[.!?])(\s|$)/.exec(text)?.[1] ?? text;
+  return sentence.length > max
+    ? sentence.slice(0, max - 1).trimEnd() + "…"
+    : sentence;
+}

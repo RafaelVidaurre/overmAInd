@@ -542,3 +542,131 @@ test("editing assigned work requires a handoff before another worker can start t
   await assert.rejects(cli(...a.command), (e) => e.code === "STALE_VISIT");
   assert.equal((await cli(...b.command)).status, "finished");
 });
+
+test("named starts choose the first step and inputs, for the CLI and for callers", async (t) => {
+  const { cli, write, project } = await fixture(t);
+  await mkdir(join(project, ".overmaind/workflows"), { recursive: true });
+  await write(
+    ".overmaind/workflows/poster.md",
+    `# Poster
+
+Make a poster from a sketch you have, or draw one from a brief.
+
+\`\`\`flow
+inputs:
+  brief: What the poster announces.
+  sketch: Path of a sketch you already have.
+starts:
+  brief:
+    at: draw
+    inputs: [brief]
+    description: Draw a sketch from the brief first.
+  sketch:
+    at: adopt
+    inputs: [sketch]
+    description: Begin from an existing sketch.
+outputs:
+  poster: $last
+\`\`\`
+
+## Adopt the sketch
+
+\`\`\`flow
+id: adopt
+with: {sketch: $input.sketch}
+\`\`\`
+
+Copy the sketch into the poster folder.
+
+| Outcome | Next step |
+| --- | --- |
+| done | [Paint](#paint) |
+
+## Draw
+
+\`\`\`flow
+with: {brief: $input.brief}
+outcomes:
+  done: A sketch exists.
+\`\`\`
+
+Draw a sketch for the brief.
+
+## Paint
+
+Paint the poster from the sketch.
+`,
+  );
+  await write(
+    ".overmaind/workflows/campaign.md",
+    `# Campaign
+
+## Poster from a sketch
+
+\`\`\`flow
+call: ./poster.md
+start: sketch
+with: {sketch: "drafts/a.png"}
+\`\`\`
+`,
+  );
+  const listed = (await cli("list")).find((w) => w.name === "poster");
+  assert.deepEqual(listed.starts.map((s) => [s.name, s.at, s.inputs]), [
+    ["brief", "draw", ["brief"]],
+    ["sketch", "adopt", ["sketch"]],
+  ]);
+  assert.equal(listed.inputs[1].description, "Path of a sketch you already have.");
+  assert.equal((await cli("show", "poster")).steps[1].outcomeNotes.done, "A sketch exists.");
+
+  await assert.rejects(cli("start", "poster", "--input", '{"brief":"Fair"}'), (e) => e.code === "START_REQUIRED" && /brief \(inputs: brief\); sketch/.test(e.message));
+  await assert.rejects(cli("start", "poster", "--start", "sketch", "--input", '{"brief":"Fair"}'), /start sketch expects inputs: sketch/);
+  await assert.rejects(cli("start", "poster", "--start", "photo", "--input", "{}"), /no start photo\. Starts: brief, sketch/);
+
+  const fromBrief = await cli("start", "poster", "--start", "brief", "--input", '{"brief":"Fair"}');
+  assert.equal(fromBrief.step, "draw");
+  const paint = await cli("done", fromBrief.run, fromBrief.visit, "--claim", fromBrief.claim, "--result", '{"sketch":"s.png"}');
+  assert.equal(paint.step, "paint");
+
+  const fromSketch = await cli("start", "poster", "--start", "sketch", "--input", '{"sketch":"mine.png"}');
+  assert.equal(fromSketch.step, "adopt");
+  assert.deepEqual(fromSketch.inputs, { sketch: "mine.png" });
+  const painted = await cli("done", fromSketch.run, fromSketch.visit, "--claim", fromSketch.claim, "--result", '{"sketch":"mine.png"}');
+  assert.equal(painted.step, "paint");
+  assert.deepEqual(painted.previous, { sketch: "mine.png" });
+  assert.equal((await cli("history", fromSketch.run)).visits[0].step, "adopt");
+
+  // A live edit keeps the run on its start: the replay begins at that start.
+  await write(".overmaind/workflows/poster.md", (await readFile(join(project, ".overmaind/workflows/poster.md"), "utf8")).replace("Paint the poster from the sketch.", "Paint the poster in two colours from the sketch."));
+  const resumed = await cli("resume", fromSketch.run, "--claim", painted.claim);
+  assert.equal(resumed.step, "paint");
+  assert.match(resumed.instructions, /two colours/);
+  assert.equal((await cli("history", fromSketch.run)).visits.filter((v) => !v.superseded).length, 2);
+
+  const campaign = await cli("start", "campaign");
+  assert.equal(campaign.step, "adopt");
+  assert.deepEqual(campaign.inputs, { sketch: "drafts/a.png" });
+});
+
+test("a start must supply every input its reachable steps read", async (t) => {
+  const { cli, write, project } = await fixture(t);
+  await mkdir(join(project, ".overmaind/workflows"), { recursive: true });
+  await write(
+    ".overmaind/workflows/bad.md",
+    "# Bad\n\n```flow\ninputs: [a, b]\nstarts:\n  only-a: {at: one, inputs: [a]}\n```\n\n## One\n\n```flow\nwith: {b: $input.b}\n```\n\nUse b.\n",
+  );
+  await assert.rejects(cli("validate", "bad"), /Start only-a does not supply b/);
+  await write(
+    ".overmaind/workflows/bad.md",
+    "# Bad\n\n```flow\ninputs: [a]\nstarts:\n  one: {at: two}\n```\n\n## One\n\nFirst.\n\n## Two\n\nSecond.\n",
+  );
+  await assert.rejects(cli("validate", "bad"), /Unreachable steps: one/);
+  await write(
+    ".overmaind/workflows/caller.md",
+    "# Caller\n\n## Call\n\n```flow\ncall: ./multi.md\nwith: {a: 1}\n```\n",
+  );
+  await write(
+    ".overmaind/workflows/multi.md",
+    "# Multi\n\n```flow\ninputs: [a]\nstarts:\n  x: {at: one}\n  y: {at: one}\n```\n\n## One\n\nWork.\n",
+  );
+  await assert.rejects(cli("validate", "caller"), /caller\.md#call: .*several starts/);
+});

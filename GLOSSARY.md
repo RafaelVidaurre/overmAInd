@@ -8,6 +8,8 @@ People and agents use overmAInd to define reusable project workflows in Markdown
 
 **Run** — One occurrence of following a **workflow**, with its own progress. Each call to another **workflow** starts a distinct run of that workflow.
 
+**Start** — A named way into a **workflow**: the **step** a **run** begins at and the inputs it needs. A workflow without declared starts has one, at its first step, needing every input.
+
 **Visit** — One occurrence of a **step** within a **run**. Following a **route** back to the same step creates another visit.
 
 **Step** — A unit of work described in Markdown that declares its possible **outcomes**. The author chooses its scope, and multiple **workflows** can use the same definition.

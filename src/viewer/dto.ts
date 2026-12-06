@@ -28,13 +28,28 @@ export interface StepDTO {
   id: string;
   title: string;
   kind: "agent" | "check" | "call" | "fork";
+  /** Opening sentence of the step's instructions. */
+  summary: string;
   /** Project-relative workflow file this step calls. */
   call: string | null;
+  /** Named start of the called workflow. */
+  start: string | null;
   /** Named branches of a fork, each calling its own workflow. */
   forks: { name: string; call: string }[];
   each: boolean;
   parallel: number | null;
   outcomes: string[];
+  /** Author's description of when each outcome is reported. */
+  outcomeNotes: Record<string, string>;
+}
+
+/** A way into a workflow. `name` is null for a workflow without starts. */
+export interface StartDTO {
+  name: string | null;
+  /** First step. */
+  at: string;
+  description: string | null;
+  inputs: { name: string; description: string | null }[];
 }
 
 export interface EdgeDTO {
@@ -46,33 +61,14 @@ export interface EdgeDTO {
   loop: boolean;
 }
 
-export interface LayoutNodeDTO {
-  id: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  lines: string[];
-}
-
-export interface LayoutDTO {
-  width: number;
-  height: number;
-  nodes: LayoutNodeDTO[];
-  edges: {
-    id: string;
-    points: { x: number; y: number }[];
-    label: { x: number; y: number } | null;
-  }[];
-}
-
 export interface WorkflowDTO {
   file: string;
   title: string;
   description: string;
   steps: StepDTO[];
+  /** Routes, including one from each start (`@start` or `@start:NAME`). */
   edges: EdgeDTO[];
-  layouts: { TB: LayoutDTO; LR: LayoutDTO };
+  starts: StartDTO[];
 }
 
 export interface VisitDTO {
@@ -100,6 +96,8 @@ export interface RunDTO {
   waitReason: string | null;
   /** Visit number in the parent run that started this run. */
   parentVisit: number | null;
+  /** Named start the run began at. */
+  start: string | null;
   visits: VisitDTO[];
 }
 
@@ -148,6 +146,8 @@ export interface WorkflowEntryDTO {
   summary: string;
   steps: number;
   inputs: string[];
+  /** Names of declared starts; empty for a single implicit start. */
+  starts: string[];
   /** Project-relative files this workflow calls directly. */
   calls: string[];
   /** Why the definition cannot be parsed or validated, if it cannot. */
@@ -172,11 +172,13 @@ export interface WorkflowDefinitionDTO {
   revision: string | null;
   title: string | null;
   description: BlockDTO[];
-  inputs: string[];
+  inputs: { name: string; description: string | null }[];
   outputs: string[];
   steps: DefinitionStepDTO[];
   edges: EdgeDTO[];
-  layouts: { TB: LayoutDTO; LR: LayoutDTO } | null;
+  starts: StartDTO[];
+  /** Titles of workflows this one calls, by project-relative file. */
+  called: Record<string, string>;
   /** Discoverable workflows with a step that calls this one. */
   callers: { file: string; title: string | null; step: string; stepTitle: string }[];
   /** The file itself could not be parsed. */

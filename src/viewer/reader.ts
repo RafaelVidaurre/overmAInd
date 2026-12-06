@@ -126,6 +126,7 @@ function runDTO(session: Session, run: Run): RunDTO {
         ? clip(currentWait(openVisit(run))?.reason ?? "", 280)
         : null,
     parentVisit: at !== undefined && at >= 0 ? at + 1 : null,
+    start: typeof run.start === "string" ? run.start : null,
     visits: run.visits.map((v, i) => visitDTO(v, i + 1)),
   };
 }

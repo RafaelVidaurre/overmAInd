@@ -10,6 +10,34 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
+const { layoutWorkflow } = await import(new URL("../assets/viewer/graph.js", import.meta.url));
+
+// Every route must leave its own card and arrive at its own card, and routes
+// to different steps never share an arrowhead.
+function assertDrawn(wf, width) {
+  const layout = layoutWorkflow(wf, { width, compact: width < 600, called: (f) => f });
+  const nodes = new Map(layout.nodes.map((n) => [n.id, n]));
+  const onEdge = (p, n) => {
+    const dx = Math.max(n.x - p.x, 0, p.x - (n.x + n.w));
+    const dy = Math.max(n.y - p.y, 0, p.y - (n.y + n.h));
+    const inside = p.x > n.x + 0.5 && p.x < n.x + n.w - 0.5 && p.y > n.y + 0.5 && p.y < n.y + n.h - 0.5;
+    return !inside && Math.hypot(dx, dy) < 0.5;
+  };
+  assert.equal(layout.nodes.filter((n) => wf.steps.some((s) => s.id === n.id)).length, wf.steps.length);
+  const heads = new Map();
+  for (const edge of layout.edges) {
+    assert.ok(onEdge(edge.points[0], nodes.get(edge.from)), `${edge.id} leaves ${edge.from}`);
+    assert.ok(onEdge(edge.points.at(-1), nodes.get(edge.to)), `${edge.id} reaches ${edge.to}`);
+    const end = edge.points.at(-1);
+    const key = `${Math.round(end.x)},${Math.round(end.y)}`;
+    assert.ok(!heads.has(key) || heads.get(key) === edge.to, `${edge.id} shares an arrowhead with a route to ${heads.get(key)}`);
+    heads.set(key, edge.to);
+  }
+  for (const a of layout.nodes)
+    for (const b of layout.nodes)
+      if (a.id < b.id)
+        assert.ok(!(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h), `${a.id} overlaps ${b.id}`);
+}
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const bin = join(repo, "bin/overmaind");
 
@@ -269,11 +297,8 @@ test("viewer follows a live run with routes, loops and parallel children without
   const rework = wf.edges.find((e) => e.outcomes.includes("rework"));
   assert.deepEqual([rework.from, rework.to, rework.loop], ["review", "plan-the-batch", true]);
   assert.ok(wf.edges.some((e) => e.from === "ship" && e.to === "@end"));
-  for (const dir of ["TB", "LR"]) {
-    const layout = wf.layouts[dir];
-    assert.equal(layout.nodes.length, wf.steps.length + 2);
-    assert.ok(layout.edges.every((e) => e.points.length >= 2));
-  }
+  assert.deepEqual(wf.starts, [{ name: null, at: "plan-the-batch", description: null, inputs: [{ name: "assets", description: null }] }]);
+  for (const width of [960, 360]) assertDrawn(wf, width);
   const asset = body.workflows[".overmaind/workflows/asset.md"];
   assert.ok(asset.edges.some((e) => e.loop && e.outcomes.includes("redo")));
 
@@ -493,7 +518,8 @@ test("a project without runs lists and explains its workflows without creating s
   assert.deepEqual(links.map((l) => l.href), ["https://example.com/guide", null]);
   assert.ok(body.edges.some((e) => e.from === "review" && e.to === "write" && e.loop));
   assert.ok(body.edges.some((e) => e.from === "verify" && e.to === "gather" && e.loop));
-  assert.equal(body.layouts.TB.nodes.length, body.steps.length + 2);
+  assert.equal(body.layouts, undefined, "the browser lays the graph out");
+  assertDrawn(body, 900);
   assert.deepEqual(body.callers, [
     { file: ".overmaind/workflows/checks.md", title: "Run checks", step: "sample", stepTitle: "Sample" },
   ]);

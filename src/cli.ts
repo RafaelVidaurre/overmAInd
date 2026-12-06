@@ -43,7 +43,8 @@ const help = `overmAInd · follow a Markdown workflow
   skills [run|author]               Locate agent skills or read one
   show WORKFLOW                    Read instructions, outcomes and routes
   validate [WORKFLOW]              Check definitions and references
-  start WORKFLOW [--input JSON]    Start a local run and get the next instructions
+  start WORKFLOW [--start NAME] [--input JSON]
+                                   Start a local run and get the next instructions
   migrate                          Upgrade this project’s run storage without advancing runs
   runs                             List local runs
   status RUN                       Inspect the last recorded state
@@ -89,7 +90,7 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
   skills: { min: 0, max: 1 },
   show: { min: 1, max: 1 },
   validate: { min: 0, max: 1 },
-  start: { min: 1, max: 1, flags: ["input", "agent"] },
+  start: { min: 1, max: 1, flags: ["input", "agent", "start"] },
   runs: { min: 0, max: 0 },
   migrate: { min: 0, max: 0 },
   status: { min: 1, max: 1 },
@@ -119,6 +120,7 @@ function main() {
       version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
       input: { type: "string" },
+      start: { type: "string" },
       agent: { type: "string" },
       visit: { type: "string" },
       claim: { type: "string" },
@@ -216,7 +218,24 @@ function main() {
           const name = relative(dir, resolve(root, file)).slice(0, -3);
           try {
             const f = lib.load(file);
-            return { name, file, title: f.title, description: f.description };
+            return {
+              name,
+              file,
+              title: f.title,
+              description: f.description,
+              inputs: f.inputs.map((input) => ({
+                name: input,
+                ...(f.inputNotes?.[input] ? { description: f.inputNotes[input] } : {}),
+              })),
+              ...(f.starts
+                ? {
+                    starts: Object.entries(f.starts).map(([start, s]) => ({
+                      name: start,
+                      ...s,
+                    })),
+                  }
+                : {}),
+            };
           } catch (e) {
             return {
               name,
@@ -301,7 +320,7 @@ function main() {
             const inputs = json(values.input, {});
             requireThat(fields(inputs), "--input must be a JSON object.");
             const file = fileFor(args[0]);
-            return start(lib.graph(file), file, inputs);
+            return start(lib.graph(file), file, inputs, values.start);
           });
           yield* advance(session);
           const work = yield* attempt(() => acquire(session, values));

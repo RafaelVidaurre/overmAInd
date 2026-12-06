@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { Effect } from "effect";
 import {
+  chooseStart,
   digest,
   destination,
+  entry,
   fields,
   Problem,
   requireThat,
@@ -60,24 +62,42 @@ function context(run: Run): Fields {
   };
 }
 
-function checkInputs(flow: Workflow, inputs: Fields) {
+function checkInputs(flow: Workflow, inputs: Fields, start?: string) {
+  const expected = entry(flow, start).inputs;
   requireThat(
-    same([...flow.inputs].sort(), Object.keys(inputs).sort()),
-    flow.file + " expects inputs: " + (flow.inputs.join(", ") || "(none)"),
+    same([...expected].sort(), Object.keys(inputs).sort()),
+    flow.file +
+      (start ? " start " + start : "") +
+      " expects inputs: " +
+      (expected.join(", ") || "(none)"),
   );
 }
 
-function newRun(flow: Workflow, inputs: Fields, parent?: string): Run {
-  checkInputs(flow, inputs);
-  return { id: randomUUID(), file: flow.file, parent, inputs, visits: [] };
+function newRun(
+  flow: Workflow,
+  inputs: Fields,
+  parent?: string,
+  name?: string,
+): Run {
+  const start = chooseStart(flow, name);
+  checkInputs(flow, inputs, start);
+  return {
+    id: randomUUID(),
+    file: flow.file,
+    parent,
+    inputs,
+    ...(start === undefined ? {} : { start }),
+    visits: [],
+  };
 }
 
 export function start(
   defs: Session["definitions"],
   file: string,
   inputs: Fields,
+  name?: string,
 ): Session {
-  const root = newRun(defs[file], inputs);
+  const root = newRun(defs[file], inputs, undefined, name);
   return {
     id: root.id,
     created: now(),
@@ -88,7 +108,8 @@ export function start(
 }
 
 function signature(step: Step) {
-  const { routes: _routes, ...execution } = step;
+  // Routes and descriptions do not change what a visit does.
+  const { routes: _routes, outcomeNotes: _notes, ...execution } = step;
   return digest({ ...execution, outcomes: [...step.outcomes].sort() });
 }
 
@@ -121,13 +142,11 @@ function retire(session: Session, run: Run) {
 // erase work. Preserve invalidated visits as part of the historical record.
 export function reconcile(session: Session, defs: Session["definitions"]) {
   if (session.finished || same(defs, session.definitions)) return;
-  checkInputs(
-    defs[session.runs[session.id].file],
-    session.runs[session.id].inputs,
-  );
+  const root = session.runs[session.id];
+  checkInputs(defs[root.file], root.inputs, root.start);
   function replay(run: Run): boolean {
     const flow = defs[run.file];
-    let expected: string | null = flow.steps[0].id;
+    let expected: string | null = entry(flow, run.start).step;
     let invalid = false;
     for (const v of live(run)) {
       const step = flow.steps.find((s) => s.id === v.step);
@@ -137,12 +156,7 @@ export function reconcile(session: Session, defs: Session["definitions"]) {
         for (const id of v.children) {
           const child = session.runs[id];
           // A changed child interface invalidates the parent's call.
-          if (
-            !same(
-              [...defs[child.file].inputs].sort(),
-              Object.keys(child.inputs).sort(),
-            )
-          ) {
+          if (!sameInterface(defs[child.file], child)) {
             invalid = true;
             break;
           }
@@ -194,7 +208,6 @@ export function reconcile(session: Session, defs: Session["definitions"]) {
     return invalid || JSON.stringify(previous) !== JSON.stringify(run.outputs);
   }
   const assigned = worklist(session).filter((w) => w.visit.owner);
-  const root = session.runs[session.id];
   replay(root);
   for (const { run, visit } of assigned) {
     if (visit.superseded || run.superseded)
@@ -202,6 +215,15 @@ export function reconcile(session: Session, defs: Session["definitions"]) {
   }
   if (root.outputs) session.finished = now();
   session.definitions = defs;
+}
+
+function sameInterface(flow: Workflow, run: Run) {
+  try {
+    checkInputs(flow, run.inputs, run.start);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function openVisit(flow: Workflow, run: Run, step: Step): Visit {
@@ -261,7 +283,12 @@ function advanceCall(
       : step.each
         ? (visit.inputs.items as Fields[])[index]
         : visit.inputs;
-    const child = newRun(session.definitions[file], inputs, run.id);
+    const child = newRun(
+      session.definitions[file],
+      inputs,
+      run.id,
+      step.fork ? step.fork[name].start : step.start,
+    );
     visit.children.push(child.id);
     session.runs[child.id] = child;
     return;

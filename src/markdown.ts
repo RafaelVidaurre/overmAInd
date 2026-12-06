@@ -7,11 +7,14 @@ import { toString } from "mdast-util-to-string";
 import type { RootContent, Table } from "mdast";
 import { parseDocument } from "yaml";
 import {
+  chooseStart,
   digest,
+  entry,
   fields,
   Problem,
   requireThat,
   type Fields,
+  type Start,
   type Step,
   type Workflow,
 } from "./model.js";
@@ -106,6 +109,99 @@ function doc(source: string) {
   return { nodes: nodes.slice(1), title, text };
 }
 
+// `inputs` and `outcomes` are lists of names, or mappings from each name to
+// a short description for the people and agents who read the workflow.
+function described(value: unknown, label: string) {
+  if (value === undefined) return undefined;
+  if (Array.isArray(value)) return { names: value, notes: undefined };
+  const map = object(value, label);
+  const notes: Record<string, string> = {};
+  for (const [name, note] of Object.entries(map)) {
+    requireThat(name.trim(), label + " must have non-empty names.");
+    requireThat(
+      note === null || typeof note === "string",
+      "Describe " + name + " in " + label + " with text, or leave it empty.",
+    );
+    if (typeof note === "string" && note.trim()) notes[name] = note.trim();
+  }
+  return {
+    names: Object.keys(map),
+    notes: Object.keys(notes).length ? notes : undefined,
+  };
+}
+
+function inputList(value: unknown) {
+  const list = described(value, "inputs");
+  return { inputs: names(list?.names ?? [], "inputs"), notes: list?.notes };
+}
+
+const startPattern = /^[a-z0-9][a-z0-9-]*$/;
+
+function startName(value: unknown, id: string): string | undefined {
+  if (value === undefined) return undefined;
+  requireThat(
+    typeof value === "string" && startPattern.test(value),
+    id + ": start must name a start in lowercase words joined by hyphens.",
+  );
+  return value;
+}
+
+// Starts are named ways into a workflow. Each names its first step and the
+// inputs a caller supplies for it.
+function startList(
+  value: unknown,
+  inputs: string[],
+  steps: Map<string, unknown>,
+): Record<string, Start> | undefined {
+  if (value === undefined) return undefined;
+  const map = object(value, "starts");
+  const entries = Object.entries(map);
+  requireThat(entries.length > 0, "starts needs at least one start.");
+  const out: Record<string, Start> = {};
+  for (const [name, spec] of entries) {
+    requireThat(
+      startPattern.test(name),
+      "Start names use lowercase words joined by hyphens: " + name,
+    );
+    requireThat(
+      fields(spec) &&
+        Object.keys(spec).every((k) => ["at", "inputs", "description"].includes(k)),
+      "Start " + name + " takes at, inputs and description.",
+    );
+    const at = spec.at;
+    requireThat(
+      typeof at === "string" && steps.has(at),
+      "Start " + name + " needs at: the ID of a step in this workflow.",
+    );
+    const needs = spec.inputs === undefined ? [...inputs] : names(spec.inputs, "start " + name + " inputs");
+    for (const input of needs)
+      requireThat(
+        inputs.includes(input),
+        "Start " + name + " lists " + input + ", which is not a declared input.",
+      );
+    const description = spec.description;
+    requireThat(
+      description === undefined || (typeof description === "string" && description.trim()),
+      "Start " + name + " description must be text.",
+    );
+    out[name] = {
+      at,
+      inputs: needs,
+      ...(typeof description === "string" ? { description: description.trim() } : {}),
+    };
+  }
+  return out;
+}
+
+/** Input names read by `$input.NAME` expressions anywhere in a value. */
+function inputRefs(value: unknown): string[] {
+  if (typeof value === "string")
+    return value.startsWith("$input.") ? [value.slice(7).split(".")[0]] : [];
+  if (Array.isArray(value)) return value.flatMap(inputRefs);
+  if (fields(value)) return Object.values(value).flatMap(inputRefs);
+  return [];
+}
+
 const stepKeys = [
   "id",
   "use",
@@ -117,6 +213,7 @@ const stepKeys = [
   "parallel",
   "fork",
   "select",
+  "start",
 ];
 const sharedKeys = ["outcomes", "check"];
 
@@ -186,14 +283,24 @@ export class Library {
       const flow = this.load(path);
       flows[path] = flow;
       for (const step of flow.steps) {
-        const calls = step.fork
-          ? Object.values(step.fork)
-          : step.call
-            ? [{ call: step.call, bindings: step.bindings }]
-            : [];
+        const calls: { call: string; bindings?: Fields; start?: string }[] =
+          step.fork
+            ? Object.values(step.fork)
+            : step.call
+              ? [{ call: step.call, bindings: step.bindings, start: step.start }]
+              : [];
         for (const binding of calls) {
           const child = binding.call;
           visit(child, [...stack, path]);
+          let chosen: string | undefined;
+          try {
+            chosen = chooseStart(flows[child], binding.start);
+          } catch (e) {
+            throw new Problem(
+              "INVALID",
+              path + "#" + step.id + ": " + (e instanceof Error ? e.message : e),
+            );
+          }
           if (step.select)
             requireThat(
               Object.hasOwn(flows[child].outputs, step.select),
@@ -206,14 +313,17 @@ export class Library {
                 step.select,
             );
           const supplied = Object.keys(binding.bindings ?? {}).sort();
+          const expected = entry(flows[child], chosen).inputs;
           requireThat(
-            JSON.stringify(supplied) ===
-              JSON.stringify([...flows[child].inputs].sort()),
+            JSON.stringify(supplied) === JSON.stringify([...expected].sort()),
             path +
               "#" +
               step.id +
-              ": bind exactly the inputs declared by " +
-              child,
+              ": bind exactly the inputs " +
+              (chosen ? "of start " + chosen + " of " : "declared by ") +
+              child +
+              ": " +
+              (expected.join(", ") || "(none)"),
           );
         }
       }
@@ -230,8 +340,8 @@ export class Library {
     );
     requireThat(heads.length, "Define at least one ## step.");
     const intro = nodes.slice(0, heads[0]);
-    const header = config(intro, ["inputs", "outputs"]);
-    const inputs = names(header.inputs ?? [], "inputs");
+    const header = config(intro, ["inputs", "outputs", "starts"]);
+    const { inputs, notes } = inputList(header.inputs);
     const outputs = object(header.outputs ?? {}, "outputs");
     const description = text(intro.filter((n) => !configBlock(n)));
     const shared = new Map<string, string>();
@@ -315,15 +425,16 @@ export class Library {
             requireThat(
               fields(value) &&
                 Object.keys(value).every((key) =>
-                  ["call", "with"].includes(key),
+                  ["call", "with", "start"].includes(key),
                 ),
-              id + ": each fork branch needs a call and optional with.",
+              id + ": each fork branch needs a call and optional with and start.",
             );
             return [
               name,
               {
                 call: this.path(dirname(file), value.call),
                 bindings: object(value.with ?? {}, "with"),
+                start: startName(value.start, id),
               },
             ];
           }),
@@ -341,6 +452,10 @@ export class Library {
       const each = meta.each;
       const select = meta.select;
       requireThat(
+        meta.start === undefined || call,
+        id + ": start names a start of the workflow this step calls.",
+      );
+      requireThat(
         each === undefined ||
           (call && typeof each === "string" && each.startsWith("$")),
         "each needs a workflow call and a list expression.",
@@ -353,11 +468,12 @@ export class Library {
       const routeNames = Object.keys(routes);
       const namedCheck =
         check && meta.outcomes !== undefined ? true : undefined;
+      const declared = described(meta.outcomes, "outcomes");
       const outcomes =
         check && !namedCheck
           ? ["pass", "fail"]
           : names(
-              meta.outcomes ??
+              declared?.names ??
                 (routeNames.length && !meta.use ? routeNames : ["done"]),
               "outcomes",
             );
@@ -391,6 +507,8 @@ export class Library {
         select,
         bindings:
           meta.with === undefined ? undefined : object(meta.with, "with"),
+        start: startName(meta.start, id),
+        ...(declared?.notes ? { outcomeNotes: declared.notes } : {}),
       };
     });
     requireThat(
@@ -404,19 +522,48 @@ export class Library {
           s.id + ": unknown destination #" + target,
         );
       }
-    const reachable = new Set<string>();
-    const pending = [steps[0].id];
     const byId = new Map(
       steps.map((step, index) => [step.id, { step, index }]),
     );
-    while (pending.length) {
-      const current = pending.pop()!;
-      if (current === "end" || reachable.has(current)) continue;
-      reachable.add(current);
-      const { step, index } = byId.get(current)!;
-      const targets = Object.values(step.routes);
-      pending.push(
-        ...(targets.length ? targets : [steps[index + 1]?.id ?? "end"]),
+    const starts = startList(header.starts, inputs, byId);
+    const from = (first: string) => {
+      const reachable = new Set<string>();
+      const pending = [first];
+      while (pending.length) {
+        const current = pending.pop()!;
+        if (current === "end" || reachable.has(current)) continue;
+        reachable.add(current);
+        const { step, index } = byId.get(current)!;
+        const targets = Object.values(step.routes);
+        pending.push(
+          ...(targets.length ? targets : [steps[index + 1]?.id ?? "end"]),
+        );
+      }
+      return reachable;
+    };
+    const reachable = new Set<string>();
+    for (const [name, start] of Object.entries(starts ?? { "": { at: steps[0].id, inputs } })) {
+      const path = from(start.at);
+      for (const id of path) reachable.add(id);
+      if (!starts) continue;
+      // A start supplies only its own inputs. Steps it can reach and the
+      // workflow outputs must not read any other input.
+      const missing = new Set<string>();
+      const uses = (value: unknown) => {
+        for (const ref of inputRefs(value))
+          if (!start.inputs.includes(ref)) missing.add(ref);
+      };
+      for (const id of path) {
+        const step = byId.get(id)!.step;
+        uses(step.bindings);
+        uses(step.each);
+        for (const branch of Object.values(step.fork ?? {})) uses(branch.bindings);
+      }
+      uses(outputs);
+      requireThat(
+        !missing.size,
+        "Start " + name + " does not supply " + [...missing].join(", ") +
+          ", which a step it reaches or an output reads. Add it to the start's inputs.",
       );
     }
     const unreachable = steps.filter((s) => !reachable.has(s.id));
@@ -425,7 +572,16 @@ export class Library {
       "Unreachable steps: " + unreachable.map((s) => s.id).join(", "),
     );
     this.shared.set(file, shared);
-    const model = { file, title, description, inputs, outputs, steps };
+    const model = {
+      file,
+      title,
+      description,
+      inputs,
+      ...(notes ? { inputNotes: notes } : {}),
+      ...(starts ? { starts } : {}),
+      outputs,
+      steps,
+    };
     return { ...model, revision: digest(model) };
   }
 }

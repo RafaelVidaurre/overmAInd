@@ -9,7 +9,7 @@ Use Node.js 24+ and run commands from the user's project. Invoke this skill’s 
 npx --yes --prefer-offline --package="SKILL_DIR/assets/overmaind-0.3.0.tgz" -- overmaind runs --json
 ```
 
-**Pick up the right run.** For new work, use `list`, `show NAME`, then `start NAME --input JSON --agent LABEL`. For ongoing work, use `runs` and `status RUN` to identify it, then `resume RUN --agent LABEL`. Use the original project and machine. If the run used a custom `OVERMAIND_STATE_DIR`, the successor needs that location too.
+**Pick up the right run.** For new work, use `list`, `show NAME`, then `start NAME --input JSON --agent LABEL`. When `list` shows several starts for a workflow, pick the one that matches what the person has and add `--start START`; supply exactly the inputs that start lists. For ongoing work, use `runs` and `status RUN` to identify it, then `resume RUN --agent LABEL`. Use the original project and machine. If the run used a custom `OVERMAIND_STATE_DIR`, the successor needs that location too.
 
 **Follow the response.** Perform the instructions when the response grants you a `claim`. Read the inputs, previous result, and handoff notes. Submit the returned `command` as individual arguments, adding the chosen `--outcome` and JSON `--result`. Each completion returns the next work or the final outputs. Keep the claim in your session. While you hold it, `next RUN --claim KEY` refreshes your instructions.
 

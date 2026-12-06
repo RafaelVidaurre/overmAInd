@@ -20,8 +20,25 @@ export function display(cmd: string, value: unknown): string {
   if (Array.isArray(value)) {
     if (cmd === "list")
       return (
-        showRows(value, "name", "description") ||
-        "No workflows yet. Use overmaind new NAME."
+        value
+          .filter(fields)
+          .map((row) => {
+            const lines = [showRows([row], "name", "description")];
+            // Several ways in: name each with the inputs it needs.
+            if (Array.isArray(row.starts) && row.starts.length > 1)
+              for (const start of row.starts.filter(fields))
+                lines.push(
+                  "  --start " +
+                    start.name +
+                    "  needs " +
+                    (Array.isArray(start.inputs) && start.inputs.length
+                      ? start.inputs.join(", ")
+                      : "no input") +
+                    (start.description ? "  " + start.description : ""),
+                );
+            return lines.join("\n");
+          })
+          .join("\n") || "No workflows yet. Use overmaind new NAME."
       );
     if (cmd === "runs")
       return (

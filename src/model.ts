@@ -45,6 +45,8 @@ export interface Step {
   title: string;
   instructions: string;
   outcomes: string[];
+  /** Author's description of when each outcome is reported. */
+  outcomeNotes?: Record<string, string>;
   routes: Record<string, string>;
   bindings?: Fields;
   check?: string[];
@@ -52,8 +54,17 @@ export interface Step {
   call?: string;
   each?: string;
   parallel?: number;
-  fork?: Record<string, { call: string; bindings: Fields }>;
+  fork?: Record<string, { call: string; bindings: Fields; start?: string }>;
   select?: string;
+  /** Named start of the called workflow. */
+  start?: string;
+}
+
+/** A named way into a workflow: where it begins and what it needs. */
+export interface Start {
+  at: string;
+  inputs: string[];
+  description?: string;
 }
 
 export interface Workflow {
@@ -61,6 +72,10 @@ export interface Workflow {
   title: string;
   description: string;
   inputs: string[];
+  /** Author's description of each input, when written as a mapping. */
+  inputNotes?: Record<string, string>;
+  /** Declared starts. Without them a run begins at the first step. */
+  starts?: Record<string, Start>;
   outputs: Fields;
   steps: Step[];
   revision: string;
@@ -95,6 +110,8 @@ export interface Run {
   file: string;
   parent?: string;
   inputs: Fields;
+  /** Declared start the run began at; absent for a workflow without starts. */
+  start?: string;
   visits: Visit[];
   outputs?: Fields;
   superseded?: boolean;
@@ -121,4 +138,53 @@ export function destination(
   if (Object.hasOwn(step.routes, outcome))
     return route === "end" ? null : route;
   return flow.steps[flow.steps.indexOf(step) + 1]?.id ?? null;
+}
+
+/** The start a run uses, or undefined when the workflow declares none. */
+export function startOf(flow: Workflow, name: string | undefined) {
+  if (name === undefined) return undefined;
+  const start = flow.starts?.[name];
+  requireThat(
+    start && Object.hasOwn(flow.starts!, name),
+    flow.file + " no longer declares the start " + name + ".",
+  );
+  return start;
+}
+
+/** Choose a start for a new run of a workflow. */
+export function chooseStart(
+  flow: Workflow,
+  name: string | undefined,
+): string | undefined {
+  const names = Object.keys(flow.starts ?? {});
+  if (name === undefined) {
+    if (names.length <= 1) return names[0];
+    throw new Problem(
+      "START_REQUIRED",
+      flow.file +
+        " has several starts. Choose one with --start: " +
+        names
+          .map(
+            (n) =>
+              n + " (inputs: " + (flow.starts![n].inputs.join(", ") || "none") + ")",
+          )
+          .join("; "),
+    );
+  }
+  requireThat(
+    names.includes(name),
+    flow.file +
+      " has no start " +
+      name +
+      (names.length ? ". Starts: " + names.join(", ") : ". It declares no starts."),
+  );
+  return name;
+}
+
+/** First step and required inputs for a run of this workflow. */
+export function entry(flow: Workflow, name: string | undefined) {
+  const start = startOf(flow, name);
+  return start
+    ? { step: start.at, inputs: start.inputs }
+    : { step: flow.steps[0].id, inputs: flow.inputs };
 }

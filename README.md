@@ -91,6 +91,13 @@ outputs:
   document: $steps.write.document
 ```
 
+`inputs` can instead map each name to a sentence that tells a person what to supply. `list`, `show` and the viewer display those descriptions.
+
+```flow
+inputs:
+  brief: What the document must cover and who reads it.
+```
+
 Each visit receives the workflow inputs by default and can see the previous result. A step’s `with` mapping chooses its own inputs. Expressions are whole values and support dotted property names and array indices.
 
 | Expression | Value |
@@ -101,7 +108,28 @@ Each visit receives the workflow inputs by default and can see the previous resu
 | `$item` | Current list item while binding a per-item call |
 | `$$5` | Literal string `$5` |
 
-A reported outcome chooses a route. The JSON result carries the work or evidence. An inline routing table declares its outcome labels. A reusable Markdown step can declare `outcomes` in its own flow block, with a `#` title and instructions beneath it. A workflow step references that file with `use` and supplies its own routing table. Validation checks that it maps every declared outcome exactly once. [Reusable step](.overmaind/steps/editorial/evaluate.md) · [Workflow using it](.overmaind/workflows/editorial/draft.md)
+A reported outcome chooses a route. The JSON result carries the work or evidence. An inline routing table declares its outcome labels. A reusable Markdown step can declare `outcomes` in its own flow block, as a list or as a mapping from each outcome to what it means, with a `#` title and instructions beneath it. A workflow step references that file with `use` and supplies its own routing table. Validation checks that it maps every declared outcome exactly once. [Reusable step](.overmaind/steps/editorial/evaluate.md) · [Workflow using it](.overmaind/workflows/editorial/draft.md)
+
+### Ways to start
+
+By default a run begins at the first step and needs every input. A workflow with more than one way in declares named `starts`. Each start names its first step, the inputs it needs (a subset of `inputs`, all of them by default), and a short description. Validation checks that every step a start can reach, and every output, reads only inputs that start supplies.
+
+```flow
+inputs:
+  brief: What the poster should say.
+  sketch: Path of a sketch you already have.
+starts:
+  brief:
+    at: draft
+    inputs: [brief]
+    description: Draw the poster from the brief
+  sketch:
+    at: adopt
+    inputs: [brief, sketch]
+    description: Begin from an existing sketch
+```
+
+Choose one with `start WORKFLOW --start NAME`. A workflow with several starts refuses a start command without `--start` and lists them. A caller chooses one with `start: NAME` next to `call`, or in a fork branch. The run records the start it used; `list` and the viewer show every start with its inputs.
 
 ### Calling a workflow
 
@@ -142,7 +170,7 @@ For a check with named outcomes, also declare `outcomes`, exit 0, and print one 
 
 | Command | What it gives the caller |
 | --- | --- |
-| `start WORKFLOW --input JSON` | New run and first work after automatic routing |
+| `start WORKFLOW [--start NAME] --input JSON` | New run and first work after automatic routing |
 | `done RUN VISIT --claim KEY --outcome NAME --result JSON` | Next work, wait reason, or finished outputs |
 | `wait RUN VISIT --claim KEY --reason TEXT` | Recorded wait for a human, external result, or other dependency. Complete the same visit when ready. |
 | `status RUN` | Last recorded state without executing checks |
@@ -169,7 +197,9 @@ Each visit carries its own claim, including a second visit to the same step afte
 
 ## Live viewer
 
-Run `overmaind viewer` and open the printed local URL. Leave the viewer running while using the CLI in other sessions. The **Workflows** list shows every definition under `.overmaind/workflows`, including before the first run. Open one to read its diagram, step instructions, reusable steps, routes and loops, and follow its workflow calls into child definitions. Each definition is validated separately, so a broken file shows its error without hiding the others. **Live** and **All** list runs. A run displays its routes, loop visits, waits and child runs. The viewer follows saved workflow edits and changes to this project's local database. It never writes either, and browsing workflows creates no run state. Mechanical check commands stay in the Markdown; read them with `overmaind show`. The viewer works on a narrow screen. See `overmaind viewer --help` for binding and reverse-proxy options.
+Run `overmaind viewer` and open the printed local URL. Leave the viewer running while using the CLI in other sessions. **Workflows** lists every definition under `.overmaind/workflows`, including before the first run; workflows that are only called by others are grouped below the rest. Opening one shows its ways to start, with the inputs each needs and a start command, and a diagram that keeps the steps in the order they are written. Each card says what kind of step it is (agent, automatic check, workflow call, fork) and the first sentence of its instructions. A step that is reached from one step and always returns to it is drawn indented under that step. Routes that skip ahead run down the right edge and routes back to an earlier step down the left edge, dashed, each labelled with its outcome next to the step that reports it. Select a step for its instructions, what each outcome means and where it goes, where it is reached from, and the workflows it calls. Each definition is validated separately, so a broken file shows its error without hiding the others.
+
+**Runs** lists live runs first. A run displays the start it used, the routes taken and how often, waits with their reasons (also on the parent of a waiting called run), and its child runs. The viewer follows saved workflow edits and changes to this project's local database. It never writes either, and browsing workflows creates no run state. Mechanical check commands stay in the Markdown; read them with `overmaind show`. On a narrow screen the details open in a sheet and a run's activity has its own tab. See `overmaind viewer --help` for binding and reverse-proxy options.
 
 ## Agent skills
 

@@ -137,6 +137,7 @@ export class WorkflowCatalog {
         summary: flow ? summary(flow.description) : "",
         steps: flow?.steps.length ?? 0,
         inputs: flow ? [...flow.inputs] : [],
+        starts: flow ? Object.keys(flow.starts ?? {}) : [],
         calls: flow ? [...new Set(flow.steps.flatMap(calls))] : [],
         problem: failures.get(file) ?? problems.get(file) ?? null,
       };
@@ -192,7 +193,8 @@ export class WorkflowCatalog {
         outputs: [],
         steps: [],
         edges: [],
-        layouts: null,
+        starts: [],
+        called: {},
         callers,
         error: snap.failures.get(file) ?? "The definition could not be read.",
         problems: [],
@@ -205,7 +207,10 @@ export class WorkflowCatalog {
         revision: flow.revision,
         title: flow.title,
         description: prose(flow.description),
-        inputs: [...flow.inputs],
+        inputs: flow.inputs.map((name) => ({
+          name,
+          description: flow.inputNotes?.[name] ?? null,
+        })),
         outputs: Object.keys(flow.outputs),
         steps: flow.steps.map((step, i): DefinitionStepDTO => ({
           ...graph.steps[i],
@@ -219,7 +224,12 @@ export class WorkflowCatalog {
           })),
         })),
         edges: graph.edges,
-        layouts: graph.layouts,
+        starts: graph.starts,
+        called: Object.fromEntries(
+          flow.steps
+            .flatMap(calls)
+            .map((child) => [child, snap.loaded.get(child)?.title ?? child]),
+        ),
         callers,
         error: null,
         problems: snap.problems.has(file) ? [snap.problems.get(file)!] : [],

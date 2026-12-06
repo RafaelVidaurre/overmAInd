@@ -14,6 +14,7 @@ const ASSETS = new URL("../../assets/viewer/", import.meta.url);
 const TYPES: Record<string, string> = {
   "index.html": "text/html; charset=utf-8",
   "app.js": "text/javascript; charset=utf-8",
+  "graph.js": "text/javascript; charset=utf-8",
   "app.css": "text/css; charset=utf-8",
   "icon.svg": "image/svg+xml",
 };
