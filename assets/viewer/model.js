@@ -289,7 +289,9 @@ function material(m) {
   return {
     color: Array.isArray(pbr.baseColorFactor) && pbr.baseColorFactor.length === 4 ? pbr.baseColorFactor.map(Number) : [1, 1, 1, 1],
     texture: t && Number.isInteger(t.index) ? { index: t.index, texCoord: t.texCoord ?? 0, transform: t.extensions?.KHR_texture_transform ?? null } : null,
-    emissive: (Array.isArray(m?.emissiveFactor) ? m.emissiveFactor : [0, 0, 0]).map((x) => Number(x) * strength),
+    // Emission scaled by a texture this viewer doesn't sample would wash the
+    // whole surface out, so it's left off.
+    emissive: (Array.isArray(m?.emissiveFactor) && !m.emissiveTexture ? m.emissiveFactor : [0, 0, 0]).map((x) => Number(x) * strength),
     alpha: m?.alphaMode ?? "OPAQUE",
     cutoff: m?.alphaCutoff ?? 0.5,
     doubleSided: Boolean(m?.doubleSided),

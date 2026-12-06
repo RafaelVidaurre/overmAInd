@@ -950,12 +950,18 @@ function renderInspector() {
   }
   if (narrow()) {
     mounted.inspector.replaceChildren();
-    if (exposed) sheetBody.replaceChildren(...content);
+    if (exposed) {
+      const row = sheetBody.contains(document.activeElement) ? document.activeElement.dataset?.visit : null;
+      sheetBody.replaceChildren(...content);
+      if (row) sheetBody.querySelector('[data-visit="' + row + '"]')?.focus({ preventScroll: true });
+    }
     return;
   }
   const top = mounted.inspector.scrollTop;
+  const row = mounted.inspector.contains(document.activeElement) ? document.activeElement.dataset?.visit : null;
   mounted.inspector.replaceChildren(...content);
   if (!state.selected) mounted.inspector.scrollTop = top;
+  if (row) mounted.inspector.querySelector('[data-visit="' + row + '"]')?.focus({ preventScroll: true });
 }
 
 // Bottom sheet on narrow screens.

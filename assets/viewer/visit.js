@@ -351,7 +351,7 @@ export function createVisits(ctx) {
     let e = models.get(key);
     if (e && e.status !== "error" && e.status !== "offline") return e;
     const orbit = createOrbit();
-    e = { status: "loading", progress: 0, error: null, orbit, canvases: [], views: [], parsed: [] };
+    e = { status: "loading", progress: 0, error: null, orbit, canvases: [], views: [], controls: [], parsed: [] };
     models.set(key, e);
     changed();
     (async () => {
@@ -369,7 +369,7 @@ export function createVisits(ctx) {
               changed();
             },
           });
-          attachOrbitControls(canvas, orbit, { active: () => ui.interact || !matchMedia("(pointer: coarse)").matches });
+          e.controls.push(attachOrbitControls(canvas, orbit, { active: () => ui.interact || !matchMedia("(pointer: coarse)").matches }));
           e.canvases.push(canvas);
           e.views.push(view);
         }
@@ -499,7 +499,7 @@ export function createVisits(ctx) {
         { class: "media model-idle" },
         stillOrCard,
         still ? h("span", { class: "hintbar", text: "Preview still" }) : null,
-        h("button", { type: "button", class: "primary overlay-btn", onclick: () => ((ui.interact = true), startModels(key, [art])) }, icon("cube"), h("span", { text: "Rotate in 3D · " + (bytes(art.size) || formatOf(art)) })),
+        h("button", { type: "button", class: "primary overlay-btn", "data-fk": "rotate", onclick: () => ((ui.interact = true), startModels(key, [art])) }, icon("cube"), h("span", { text: "Rotate in 3D · " + (bytes(art.size) || formatOf(art)) })),
       );
     }
     if (e.status === "loading")
@@ -507,7 +507,7 @@ export function createVisits(ctx) {
         "div",
         { class: "media model-idle" },
         stillOrCard,
-        h("div", { class: "progress overlay-btn", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(e.progress * 100)), "aria-label": "Loading model" }, h("i", { style: "width:" + Math.round(e.progress * 100) + "%" }), h("span", { text: e.progress ? "Loading model · " + Math.round(e.progress * 100) + "%" : "Loading model…" })),
+        h("div", { class: "model-progress overlay-btn", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(e.progress * 100)), "aria-label": "Loading model" }, progressFill(e.progress), h("span", { text: e.progress ? "Loading model · " + Math.round(e.progress * 100) + "%" : "Loading model…" })),
       );
     if (e.status === "offline") return h("div", { class: "media-stack" }, still, unavailable(art, "offline"));
     if (e.status === "error") {
@@ -521,6 +521,13 @@ export function createVisits(ctx) {
       );
     }
     return modelStage(e, 0, att.title);
+  }
+
+  // CSSOM, not a style attribute: the viewer's CSP forbids inline styles.
+  function progressFill(p) {
+    const el = h("i");
+    el.style.width = Math.round(p * 100) + "%";
+    return el;
   }
 
   function modelStage(e, i, title) {
@@ -542,13 +549,15 @@ export function createVisits(ctx) {
       if (coarse && !ui.interact) wrap.append(h("button", { type: "button", class: "secondary overlay-btn", text: "Tap to rotate", onclick: () => ((ui.interact = true), changed()) }));
     }
     for (const v of e.views) v.redraw();
+    // Leaving rotate mode must hand touch scrolling back to the page.
+    for (const c of e.controls) c.sync();
     return wrap;
   }
 
   function groupMedia(att, placement) {
     return h(
       "div",
-      { class: "group" },
+      { class: "img-group" },
       att.images.map((img) => h("figure", {}, imageMedia(img, att.title + " · " + img.label, placement + ":" + img.slot), h("figcaption", { text: img.label }))),
     );
   }
@@ -663,7 +672,7 @@ export function createVisits(ctx) {
       { class: "why" },
       h("b", { text: "Why this attempt · " }),
       h("a", { href: visitHref(run.id, sender.n), text: ctx.stepTitle(wf, sender.step) + " (" + attemptLabel(run, sender) + ")" }),
-      sender.outcome ? [" reported ", h("span", { class: "outcome", text: sender.outcome })] : " sent the run back",
+      sender.outcome && sender.outcome !== "done" ? [" reported ", h("span", { class: "outcome", text: sender.outcome })] : " looped back here",
       first ? [" — ", h("q", { text: first })] : null,
     );
   }
@@ -672,7 +681,7 @@ export function createVisits(ctx) {
     const t = x.thumbnail ? thumb(x.thumbnail.url) : null;
     return h(
       "a",
-      { class: "tile" + (x.superseded ? " superseded" : ""), href: visitHref(run.id, x.n), "aria-current": x === v ? "true" : undefined, role: "listitem", "data-n": x.n },
+      { class: "tile" + (x.superseded ? " superseded" : ""), "data-fk": "tile-" + x.n, href: visitHref(run.id, x.n), "aria-current": x === v ? "true" : undefined, role: "listitem", "data-n": x.n },
       t ? (t.status === "ok" ? h("img", { src: t.data, alt: "" }) : h("span", { class: "thumb-ph" + (t.status === "loading" ? " loading" : "") })) : null,
       h("span", { class: "a", text: x.superseded ? "Replaced" : "Attempt " + attemptNumber(run, x) }),
       h("span", { class: "o", text: (x.outcome ?? (x.waiting ? "waiting" : x.ended ? "ended" : "in progress")) + " · #" + x.n }),
@@ -755,8 +764,7 @@ export function createVisits(ctx) {
       if (d.status === "loading") return h("section", { class: "stage" }, unavailable(null, "loading"));
       if (d.status === "error")
         return h("section", { class: "stage" }, h("div", { class: "unavail" }, h("b", { text: d.offline ? "Reconnect to load" : "Attachments couldn't be loaded" }), h("button", { type: "button", class: "secondary small", text: "Try again", onclick: () => retryDescriptors(run.id, v) })));
-      if (v.children?.length) return null;
-      return h("section", { class: "stage empty" }, h("div", { class: "unavail quiet" }, h("b", { text: v.ended ? "This visit published nothing" : "Nothing attached yet" }), h("span", { class: "hint", text: "Its outcome and route are " + (narrow() ? "below." : "beside this.") })));
+      return null;
     }
     const prev = previousAttempt(run, v);
     let compare = null;
@@ -784,6 +792,7 @@ export function createVisits(ctx) {
           h("button", {
             type: "button",
             class: "secondary small",
+            "data-fk": "compare",
             "aria-pressed": String(Boolean(on)),
             disabled: compare ? undefined : true,
             title: reason ?? undefined,
@@ -821,7 +830,7 @@ export function createVisits(ctx) {
     const counts = { all: kids.length, finished: 0, active: 0, waiting: 0, blocked: 0, other: 0 };
     for (const k of kids) counts[kstat(k)]++;
     const shown = kids.filter((k) => ui.filter === "all" || kstat(k) === ui.filter);
-    const fb = (id, label) => (counts[id] || id === "all" ? h("button", { type: "button", "aria-pressed": String(ui.filter === id), onclick: () => ((ui.filter = id), changed()), text: label + " " + counts[id] }) : null);
+    const fb = (id, label) => (counts[id] || id === "all" ? h("button", { type: "button", "data-fk": "filter-" + id, "aria-pressed": String(ui.filter === id), onclick: () => ((ui.filter = id), changed()), text: label + " " + counts[id] }) : null);
     const tile = (k, i) => {
       const visits = k.visits.filter((x) => !x.superseded);
       const src = [...visits].reverse().find((x) => x.thumbnail);
@@ -835,7 +844,7 @@ export function createVisits(ctx) {
       const srcVisit = srcRun?.visits.find((x) => x.n === target.n);
       return h(
         "a",
-        { class: "kid" + (live ? " progress" : ""), href: target ? visitHref(target.run, target.n) : "#/run/" + k.id },
+        { class: "kid" + (live ? " kid-live" : ""), href: target ? visitHref(target.run, target.n) : "#/run/" + k.id },
         t ? (t.status === "ok" ? h("img", { src: t.data, alt: src.thumbnail.label ?? "" }) : h("span", { class: "kid-ph" + (t.status === "loading" ? " loading" : ""), text: t.status === "error" ? "Preview unavailable" : "" })) : h("span", { class: "kid-ph", text: "Nothing attached yet" }),
         h(
           "span",
@@ -932,6 +941,7 @@ export function createVisits(ctx) {
   }
 
   function header(run, wf, v, el) {
+    const titleFocused = document.activeElement?.tagName === "H1" && el.contains(document.activeElement);
     const sess = S();
     const path = ctx.chain(run);
     const crumbs = h("nav", { class: "crumbs", "aria-label": "Visit path" });
@@ -972,6 +982,11 @@ export function createVisits(ctx) {
       waitBanner(v),
       ].filter(Boolean),
     );
+    if (titleFocused) {
+      const t = el.querySelector("h1");
+      t.tabIndex = -1;
+      t.focus({ preventScroll: true });
+    }
     document.title = ctx.stepTitle(wf, v.step) + " · " + (v.superseded ? "replaced" : "attempt " + attemptNumber(run, v)) + " · overmAInd";
   }
 
@@ -1011,7 +1026,13 @@ export function createVisits(ctx) {
     ];
     const top = mounted.main.scrollTop;
     const sideTop = mounted.side.scrollTop;
-    if (narrow()) {
+    // Live refreshes replace these nodes; keep keyboard focus where it was.
+    const active = document.activeElement;
+    const fk = active && (mounted.main.contains(active) || mounted.side.contains(active)) ? active.dataset?.fk : null;
+    // A visit that published nothing reads like today's visit row: one column.
+    const bare = !list.length && d.status === "ok" && !(v.children ?? []).length;
+    mounted.main.parentElement.classList.toggle("bare", bare);
+    if (narrow() || bare) {
       mounted.main.replaceChildren(...main.flat(Infinity).filter(Boolean), ...side.flat(Infinity).filter(Boolean));
       mounted.side.replaceChildren();
     } else {
@@ -1020,9 +1041,10 @@ export function createVisits(ctx) {
     }
     mounted.main.scrollTop = top;
     mounted.side.scrollTop = sideTop;
+    if (fk && !mounted.main.contains(document.activeElement) && !mounted.side.contains(document.activeElement)) (mounted.main.querySelector('[data-fk="' + fk + '"]') ?? mounted.side.querySelector('[data-fk="' + fk + '"]'))?.focus({ preventScroll: true });
     if (ui.focusStrip) {
       ui.focusStrip = false;
-      mounted.main.querySelector('.strip [aria-current="true"]')?.focus();
+      mounted.main.querySelector('.strip [aria-current="true"]')?.focus({ preventScroll: true });
     }
   }
 
