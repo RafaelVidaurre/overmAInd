@@ -7,6 +7,7 @@ import {
 import { isIP } from "node:net";
 import { basename } from "node:path";
 import { Problem } from "../model.js";
+import { WorkflowCatalog } from "./catalog.js";
 import { RunReader } from "./reader.js";
 
 const ASSETS = new URL("../../assets/viewer/", import.meta.url);
@@ -52,6 +53,7 @@ function hostname(header: string | undefined) {
 
 export function startViewer(options: ViewerOptions) {
   const reader = new RunReader(options.database);
+  const catalog = new WorkflowCatalog(options.project);
   const assets = new Map<string, Buffer>();
   for (const name of Object.keys(TYPES))
     assets.set(name, readFileSync(new URL(name, ASSETS)));
@@ -68,13 +70,22 @@ export function startViewer(options: ViewerOptions) {
   let timer: NodeJS.Timeout | undefined;
   let beat: NodeJS.Timeout | undefined;
 
+  // The version covers both run state and workflow sources, so an edited
+  // definition reaches open pages like a committed run change.
   const poll = () => {
-    let next: string;
+    let runs: string;
+    let definitions: string;
     try {
-      next = reader.version();
+      runs = reader.version();
     } catch {
-      next = "error";
+      runs = "error";
     }
+    try {
+      definitions = catalog.fingerprint();
+    } catch {
+      definitions = "error";
+    }
+    const next = runs + "." + definitions;
     if (next === version) return;
     version = next;
     for (const res of streams)
@@ -113,6 +124,32 @@ export function startViewer(options: ViewerOptions) {
   const json = (res: ServerResponse, status: number, value: unknown) =>
     send(res, status, JSON.stringify(value), "application/json; charset=utf-8");
 
+  // Definitions are read separately from run storage: a project without
+  // runs, or with a database this build cannot read, still lists them.
+  const workflows = (res: ServerResponse, path: string) => {
+    try {
+      if (path === "/api/workflows") return json(res, 200, catalog.list());
+      let file: string;
+      try {
+        file = decodeURIComponent(path.slice("/api/workflows/".length));
+      } catch {
+        file = "";
+      }
+      const definition = file ? catalog.definition(file) : undefined;
+      if (!definition)
+        return json(res, 404, {
+          error: "NOT_FOUND",
+          message: "No discoverable workflow in this project has that path.",
+        });
+      return json(res, 200, definition);
+    } catch {
+      return json(res, 500, {
+        error: "UNAVAILABLE",
+        message: "The workflow definitions could not be read.",
+      });
+    }
+  };
+
   const handle = (req: IncomingMessage, res: ServerResponse) => {
     const host = hostname(req.headers.host);
     if (!host || !allowed.has(host))
@@ -132,6 +169,8 @@ export function startViewer(options: ViewerOptions) {
       }
       if (path === "/api/project")
         return json(res, 200, { name: basename(options.project) });
+      if (path === "/api/workflows" || path.startsWith("/api/workflows/"))
+        return workflows(res, path);
       if (path === "/api/runs") return json(res, 200, reader.list());
       if (path.startsWith("/api/runs/")) {
         const session = reader.session(

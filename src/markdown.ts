@@ -122,7 +122,15 @@ const sharedKeys = ["outcomes", "check"];
 
 export class Library {
   private cache = new Map<string, Workflow>();
+  // Reusable step files by workflow and step ID. Kept beside the parsed
+  // definition so stored workflows and their revisions stay unchanged.
+  private shared = new Map<string, Map<string, string>>();
   constructor(readonly root: string) {}
+
+  /** Project-relative file a step's `use` resolved to, if any. */
+  sharedStep(file: string, step: string): string | undefined {
+    return this.shared.get(file)?.get(step);
+  }
 
   path(base: string, reference: unknown): string {
     requireThat(
@@ -226,6 +234,7 @@ export class Library {
     const inputs = names(header.inputs ?? [], "inputs");
     const outputs = object(header.outputs ?? {}, "outputs");
     const description = text(intro.filter((n) => !configBlock(n)));
+    const shared = new Map<string, string>();
     const steps = heads.map((offset, index): Step => {
       const title = toString(nodes[offset]);
       const body = nodes.slice(offset + 1, heads[index + 1]);
@@ -269,14 +278,15 @@ export class Library {
             ": shared instructions and outcomes belong in the referenced file.",
         );
         const path = this.path(dirname(file), meta.use);
-        const shared = doc(readFileSync(resolve(this.root, path), "utf8"));
+        const source = doc(readFileSync(resolve(this.root, path), "utf8"));
         requireThat(
-          !shared.nodes.some(routeTable),
+          !source.nodes.some(routeTable),
           path + ": route shared outcomes in the calling workflow.",
         );
-        const base = config(shared.nodes, sharedKeys);
+        const base = config(source.nodes, sharedKeys);
         meta = { ...meta, ...base };
-        instructions = shared.text(shared.nodes.filter((n) => !configBlock(n)));
+        instructions = source.text(source.nodes.filter((n) => !configBlock(n)));
+        shared.set(id, path);
       }
       const check =
         meta.check === undefined ? undefined : strings(meta.check, "check");
@@ -414,6 +424,7 @@ export class Library {
       !unreachable.length,
       "Unreachable steps: " + unreachable.map((s) => s.id).join(", "),
     );
+    this.shared.set(file, shared);
     const model = { file, title, description, inputs, outputs, steps };
     return { ...model, revision: digest(model) };
   }

@@ -1,5 +1,6 @@
-// overmAInd run viewer. Read-only: it fetches the local server's DTOs and
-// listens for change events. All text is inserted with textContent.
+// overmAInd viewer. Read-only: it fetches the local server's DTOs for the
+// project's workflow definitions and runs, and listens for change events.
+// All text is inserted with textContent.
 
 const SVG = "http://www.w3.org/2000/svg";
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -85,9 +86,19 @@ const plural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
 
 // ---------- state ----------
 
+const FILTERS = ["workflows", "live", "all"];
+const stored = localStorage.getItem("overmaind.filter");
+
 const state = {
-  filter: localStorage.getItem("overmaind.filter") || "live",
+  filter: FILTERS.includes(stored) ? stored : "live",
+  // Until the first load, a project without runs opens on its workflows.
+  landing: true,
   runs: null,
+  runsError: null,
+  workflows: null,
+  workflowsError: null,
+  definition: null,
+  definitionError: null,
   session: null,
   sessionError: null,
   focus: null,
@@ -102,10 +113,20 @@ const state = {
 
 const app = $("#app");
 
-function route() {
-  const m = /^#\/run\/([0-9a-fA-F-]{36})$/.exec(location.hash);
-  return m ? m[1].toLowerCase() : null;
+function parseRoute() {
+  const run = /^#\/run\/([0-9a-fA-F-]{36})$/.exec(location.hash);
+  if (run) return { kind: "run", id: run[1].toLowerCase() };
+  const wf = /^#\/workflow\/(.+)$/.exec(location.hash);
+  if (wf)
+    try {
+      return { kind: "workflow", file: decodeURIComponent(wf[1]) };
+    } catch {}
+  return { kind: "list" };
 }
+
+const routeKey = (r = parseRoute()) => (r.kind === "run" ? r.id : r.kind === "workflow" ? "wf:" + r.file : null);
+const workflowHref = (file) => "#/workflow/" + encodeURIComponent(file);
+const workflowEntry = (file) => state.workflows?.find((w) => w.file === file);
 
 // ---------- data ----------
 
@@ -120,6 +141,9 @@ async function getJSON(path) {
   return { value: await res.json() };
 }
 
+const STORAGE_ERRORS = ["Update viewer", "Run overmaind migrate"];
+const settle = (promise) => promise.then((value) => value, (error) => ({ error }));
+
 let inflight = null;
 let again = false;
 async function refresh() {
@@ -129,20 +153,50 @@ async function refresh() {
   }
   inflight = (async () => {
     try {
-      const focus = route();
-      const [runs, session] = await Promise.all([
-        getJSON("/api/runs"),
-        focus ? getJSON("/api/runs/" + focus) : Promise.resolve(null),
+      const r = parseRoute();
+      const key = routeKey(r);
+      // Definitions and runs load independently: either can be shown while
+      // the other is unavailable.
+      const [runs, workflows, session, definition] = await Promise.all([
+        settle(getJSON("/api/runs")),
+        settle(getJSON("/api/workflows")),
+        r.kind === "run" ? settle(getJSON("/api/runs/" + r.id)) : null,
+        r.kind === "workflow" ? settle(getJSON("/api/workflows/" + encodeURIComponent(r.file))) : null,
       ]);
-      state.runs = runs.value ?? [];
-      if (focus !== route()) return;
-      if (focus) {
-        state.session = session?.value ?? null;
-        state.sessionError = session?.missing ? "missing" : null;
-      } else state.session = null;
+      const failures = [runs, workflows, session, definition].filter((x) => x?.error).map((x) => x.error.message);
+      if (runs.error) state.runsError = runs.error.message;
+      else {
+        state.runs = runs.value ?? [];
+        state.runsError = null;
+      }
+      if (workflows.error) state.workflowsError = workflows.error.message;
+      else {
+        state.workflows = workflows.value ?? [];
+        state.workflowsError = null;
+      }
+      if (state.landing && state.runs !== null) {
+        state.landing = false;
+        if (!state.runs.length && !state.runsError) state.filter = "workflows";
+      }
+      if (failures.length === 4 - [session, definition].filter((x) => x === null).length)
+        setLive("offline", "Offline");
+      else if (failures.some((m) => STORAGE_ERRORS.includes(m)))
+        setLive("offline", failures.find((m) => STORAGE_ERRORS.includes(m)));
+      else if (!failures.length && streamOpen) setLive("live", "Live");
+      if (key !== routeKey()) return;
+      if (r.kind === "run" && !session.error) {
+        state.session = session.value ?? null;
+        state.sessionError = session.missing ? "missing" : null;
+      } else if (r.kind !== "run") state.session = null;
+      if (r.kind === "workflow" && !definition.error) {
+        state.definition = definition.value ?? null;
+        state.definitionError = definition.missing ? "missing" : null;
+      } else if (r.kind === "workflow") {
+        if (state.definition?.file !== r.file) state.definitionError = "unavailable";
+      } else state.definition = null;
       render();
-    } catch (e) {
-      setLive("offline", ["Update viewer", "Run overmaind migrate"].includes(e.message) ? e.message : "Offline");
+    } catch {
+      setLive("offline", "Offline");
     } finally {
       inflight = null;
       if (again) {
@@ -166,6 +220,7 @@ function setLive(stateName, label) {
   el.lastElementChild.textContent = label;
 }
 
+let streamOpen = false;
 function connect() {
   if (!("EventSource" in window)) {
     setInterval(refresh, 3000);
@@ -173,23 +228,54 @@ function connect() {
     return;
   }
   const es = new EventSource("/api/events");
-  es.addEventListener("open", () => setLive("live", "Live"));
+  es.addEventListener("open", () => {
+    streamOpen = true;
+    setLive("live", "Live");
+  });
   es.addEventListener("change", scheduleRefresh);
-  es.addEventListener("error", () => setLive("offline", "Reconnecting"));
+  es.addEventListener("error", () => {
+    streamOpen = false;
+    setLive("offline", "Reconnecting");
+  });
 }
 
 // ---------- list ----------
 
+const isLive = (r) => r.status !== "finished" && r.status !== "cancelled";
+
 function renderList() {
   const list = $("#runs");
-  for (const b of $("#filters").querySelectorAll("button"))
-    b.setAttribute("aria-pressed", String(b.dataset.filter === state.filter));
+  const filter = state.filter;
+  for (const b of $("#filters").querySelectorAll("button")) {
+    b.setAttribute("aria-pressed", String(b.dataset.filter === filter));
+    const n =
+      b.dataset.filter === "workflows"
+        ? state.workflows?.length
+        : b.dataset.filter === "live"
+          ? state.runs?.filter(isLive).length
+          : state.runs?.length;
+    b.querySelector(".count").textContent = n === undefined ? "" : String(n);
+  }
+  $("#list-title").textContent = filter === "workflows" ? "Workflows" : "Runs";
+  list.setAttribute("aria-label", filter === "workflows" ? "Workflows" : filter === "live" ? "Live runs" : "All runs");
+  if (filter === "workflows") return renderWorkflowList(list);
   if (state.runs === null) {
-    list.replaceChildren(h("li", { class: "skeleton" }), h("li", { class: "skeleton" }));
+    list.replaceChildren(
+      ...(state.runsError
+        ? [h("li", { class: "empty" }, h("h2", { text: "Run history unavailable" }), h("p", { text: storageHint(state.runsError) }))]
+        : [h("li", { class: "skeleton" }), h("li", { class: "skeleton" })]),
+    );
     return;
   }
-  const live = (r) => r.status !== "finished" && r.status !== "cancelled";
-  const shown = state.filter === "live" ? state.runs.filter(live) : state.runs;
+  const shown = filter === "live" ? state.runs.filter(isLive) : state.runs;
+  const browse = state.workflows?.length
+    ? h("button", {
+        type: "button",
+        class: "toggle",
+        text: "Browse " + plural(state.workflows.length, "workflow"),
+        onclick: () => setFilter("workflows"),
+      })
+    : null;
   if (!shown.length) {
     list.replaceChildren(
       h(
@@ -209,6 +295,7 @@ function renderList() {
           : [
               h("h2", { text: "No runs yet" }),
               h("p", {}, "Start one with ", h("code", { text: "overmaind start WORKFLOW" }), "."),
+              browse,
             ],
       ),
     );
@@ -216,6 +303,7 @@ function renderList() {
   }
   const focusRoot = state.session?.root;
   list.replaceChildren(
+    ...(state.runsError ? [h("li", { class: "list-note", text: "Showing the last readable runs. " + storageHint(state.runsError) })] : []),
     ...shown.map((r) => {
       const now = r.current[0];
       return h(
@@ -252,8 +340,77 @@ function renderList() {
   );
 }
 
+function storageHint(message) {
+  if (message === "Run overmaind migrate") return "This project's run storage needs an upgrade. Run overmaind migrate in the project.";
+  if (message === "Update viewer") return "The run storage is newer than this viewer. Update overmaind and restart the viewer.";
+  return "The run database could not be read.";
+}
+
+function runsOf(file) {
+  return (state.runs ?? []).filter((r) => r.workflow === file);
+}
+
+function renderWorkflowList(list) {
+  if (state.workflows === null) {
+    list.replaceChildren(
+      ...(state.workflowsError
+        ? [h("li", { class: "empty" }, h("h2", { text: "Workflows unavailable" }), h("p", { text: "The workflow definitions could not be read." }))]
+        : [h("li", { class: "skeleton" }), h("li", { class: "skeleton" })]),
+    );
+    return;
+  }
+  if (!state.workflows.length) {
+    list.replaceChildren(
+      h(
+        "li",
+        { class: "empty" },
+        h("h2", { text: "No workflows yet" }),
+        h("p", {}, "Add Markdown workflows under ", h("code", { text: ".overmaind/workflows" }), " or run ", h("code", { text: "overmaind new NAME" }), "."),
+        state.runs?.length
+          ? h("button", { type: "button", class: "toggle", text: "Show " + plural(state.runs.length, "run"), onclick: () => setFilter("all") })
+          : null,
+      ),
+    );
+    return;
+  }
+  const r = parseRoute();
+  const focus = r.kind === "workflow" ? r.file : null;
+  list.replaceChildren(
+    ...state.workflows.map((w) => {
+      const runs = runsOf(w.file);
+      const live = runs.filter(isLive).length;
+      return h(
+        "li",
+        {},
+        h(
+          "a",
+          { class: "run-card workflow-card" + (w.problem ? " invalid" : ""), href: workflowHref(w.file), "aria-current": String(w.file === focus) },
+          h(
+            "div",
+            { class: "row" },
+            h("span", { class: "title", text: w.title ?? w.name ?? w.file }),
+            w.problem ? chip("blocked", "Invalid") : live ? chip("active", live + " live") : null,
+          ),
+          w.summary ? h("p", { class: "summary", text: w.summary }) : null,
+          w.problem ? h("p", { class: "problem", text: w.problem }) : null,
+          h(
+            "div",
+            { class: "meta" },
+            h("span", { class: "mono", text: w.name ?? w.file }),
+            w.title ? h("span", { text: plural(w.steps, "step") }) : null,
+            w.inputs.length ? h("span", { text: "inputs: " + w.inputs.join(", ") }) : null,
+            w.calls.length ? h("span", { text: "calls " + plural(w.calls.length, "workflow") }) : null,
+            runs.length ? h("span", { text: plural(runs.length, "run") }) : null,
+          ),
+        ),
+      );
+    }),
+  );
+}
+
 function setFilter(f) {
   state.filter = f;
+  state.landing = false;
   localStorage.setItem("overmaind.filter", f);
   renderList();
 }
@@ -286,14 +443,23 @@ function statusOf(run) {
 
 let mounted = null;
 
-function mountDetail() {
-  const detail = $("#detail");
-  const tabs = h("div", { class: "tabs", role: "tablist", "aria-label": "Run views" });
-  for (const [id, label] of [
+const TABS = {
+  run: [
     ["diagram", "Diagram"],
     ["visits", "Visits"],
     ["runs", "Runs"],
-  ])
+  ],
+  workflow: [
+    ["diagram", "Diagram"],
+    ["steps", "Steps"],
+  ],
+};
+
+function mountDetail(kind) {
+  const detail = $("#detail");
+  if (!TABS[kind].some(([id]) => id === state.tab)) state.tab = "diagram";
+  const tabs = h("div", { class: "tabs", role: "tablist", "aria-label": kind === "run" ? "Run views" : "Workflow views" });
+  for (const [id, label] of TABS[kind])
     tabs.append(
       h(
         "button",
@@ -326,19 +492,21 @@ function mountDetail() {
     ),
   );
   const legend = h("div", { class: "legend", "aria-hidden": "true" });
+  const panel = (id, label) => h("section", { class: "panel " + id + "-panel", role: "tabpanel", "aria-label": label });
   mounted = {
+    kind,
     head: h("div", { class: "run-head" }),
     tabs,
     canvas,
     legend,
-    visits: h("section", { class: "panel visits-panel", role: "tabpanel", "aria-label": "Visits" }),
-    runs: h("section", { class: "panel runs-panel", role: "tabpanel", "aria-label": "Runs" }),
     diagram: h("section", { class: "diagram", role: "tabpanel", "aria-label": "Diagram" }, canvas, legend, toolbar),
+    panels: {},
   };
+  for (const [id, label] of TABS[kind].slice(1)) mounted.panels[id] = mounted[id] = panel(id, label);
   detail.replaceChildren(
     mounted.head,
     tabs,
-    h("div", { class: "workspace" }, mounted.diagram, mounted.visits, mounted.runs),
+    h("div", { class: "workspace" + (kind === "workflow" ? " single" : "") }, mounted.diagram, ...Object.values(mounted.panels)),
   );
   installGestures(canvas);
   syncTabs();
@@ -349,16 +517,27 @@ function syncTabs() {
   for (const b of mounted.tabs.querySelectorAll("button"))
     b.setAttribute("aria-selected", String(b.dataset.tab === state.tab));
   mounted.diagram.classList.toggle("shown", state.tab === "diagram");
-  mounted.visits.classList.toggle("shown", state.tab === "visits");
-  mounted.runs.classList.toggle("shown", state.tab === "runs");
+  for (const [id, el] of Object.entries(mounted.panels)) el.classList.toggle("shown", state.tab === id);
 }
 
 function renderDetail() {
   const detail = $("#detail");
-  if (!route()) {
+  const r = parseRoute();
+  if (r.kind === "workflow") return renderWorkflow(r.file);
+  if (r.kind === "list") {
     mounted = null;
+    const any = state.runs?.length;
     detail.replaceChildren(
-      h("div", { class: "notice" }, h("h2", { text: "Select a run" }), h("p", { text: "Choose a run to follow its workflow, visits and child runs live." })),
+      h(
+        "div",
+        { class: "notice" },
+        h("h2", { text: any ? "Select a workflow or run" : "Select a workflow" }),
+        h("p", {
+          text: any
+            ? "Read a workflow's steps, instructions and routes, or follow a run's visits and child runs live."
+            : "Read a workflow's steps, instructions and routes before starting a run. Runs appear here as soon as one starts.",
+        }),
+      ),
     );
     return;
   }
@@ -370,7 +549,7 @@ function renderDetail() {
         { class: "notice" },
         h("h2", { text: "Run not found" }),
         h("p", { text: "This project has no run with that ID. It may have been pruned." }),
-        h("a", { href: "#/", text: "All runs" }),
+        h("a", { href: "#/", text: "Workflows and runs" }),
       ),
     );
     return;
@@ -380,7 +559,7 @@ function renderDetail() {
     detail.replaceChildren(h("div", { class: "skeleton" }));
     return;
   }
-  if (!mounted || !detail.contains(mounted.head)) mountDetail();
+  if (!mounted || mounted.kind !== "run" || !detail.contains(mounted.head)) mountDetail("run");
   const run = runById(state.session.focus);
   const wf = state.session.workflows[run.workflow];
   renderHead(run, wf);
@@ -412,7 +591,7 @@ function renderHead(run, wf) {
     "div",
     { class: "run-meta" },
     h("span", { class: "mono", title: run.id, text: "run " + shortId(run.id) }),
-    h("span", { class: "mono", text: run.workflow }),
+    h("a", { class: "mono", href: workflowHref(run.workflow), title: "Read this workflow's current definition", text: run.workflow }),
     first ? time(first.started, "started ") : null,
     run.id === sess.root ? time(sess.updated, "updated ") : last ? time(last.ended ?? last.started, "last change ") : null,
     children.length ? h("span", { text: plural(children.length, "child run") + (activeKids ? " · " + activeKids + " open" : "") }) : null,
@@ -633,6 +812,294 @@ function renderRuns(focus) {
   );
 }
 
+// ---------- workflow definitions ----------
+
+const SAFE_HREF = /^(https?:|mailto:)/i;
+
+function inlineNodes(list) {
+  return list.map((n) => {
+    switch (n.t) {
+      case "text":
+        return n.v;
+      case "code":
+        return h("code", { text: n.v });
+      case "strong":
+        return h("strong", {}, inlineNodes(n.c));
+      case "em":
+        return h("em", {}, inlineNodes(n.c));
+      case "del":
+        return h("del", {}, inlineNodes(n.c));
+      case "link":
+        return n.href && SAFE_HREF.test(n.href)
+          ? h("a", { href: n.href, target: "_blank", rel: "noopener noreferrer" }, inlineNodes(n.c))
+          : h("span", { class: "link" }, inlineNodes(n.c));
+      case "br":
+        return h("br");
+      default:
+        return null;
+    }
+  });
+}
+
+function blockNodes(list) {
+  return list.map((b) => {
+    switch (b.t) {
+      case "p":
+        return h("p", {}, inlineNodes(b.c));
+      case "h":
+        return h("h" + Math.min(6, b.depth + 3), {}, inlineNodes(b.c));
+      case "pre":
+        return h("pre", { "data-lang": b.lang ?? undefined }, h("code", { text: b.v }));
+      case "quote":
+        return h("blockquote", {}, blockNodes(b.c));
+      case "list":
+        return h(
+          b.ordered ? "ol" : "ul",
+          { start: b.ordered && b.start !== null && b.start !== 1 ? b.start : undefined },
+          b.items.map((item) =>
+            h("li", { class: item.checked === null ? undefined : "task" }, item.checked === null ? null : h("span", { class: "check", text: item.checked ? "☑ " : "☐ " }), blockNodes(item.c)),
+          ),
+        );
+      case "table": {
+        const [head, ...rows] = b.rows;
+        return h(
+          "div",
+          { class: "table-wrap" },
+          h(
+            "table",
+            {},
+            head ? h("thead", {}, h("tr", {}, head.map((c) => h("th", {}, inlineNodes(c))))) : null,
+            h("tbody", {}, rows.map((r) => h("tr", {}, r.map((c) => h("td", {}, inlineNodes(c)))))),
+          ),
+        );
+      }
+      case "hr":
+        return h("hr");
+      default:
+        return null;
+    }
+  });
+}
+
+const prose = (blocks) => h("div", { class: "prose" }, blockNodes(blocks));
+
+// Leading text of a block list, for one-line previews.
+function plainText(blocks) {
+  const inline = (list) => list.map((n) => (n.t === "text" || n.t === "code" ? n.v : n.c ? inline(n.c) : " ")).join("");
+  const block = (b) =>
+    b.t === "p" || b.t === "h"
+      ? inline(b.c)
+      : b.t === "list"
+        ? b.items.map((item) => item.c.map(block).join(" ")).join(" · ")
+        : b.t === "quote"
+          ? b.c.map(block).join(" ")
+          : "";
+  return blocks.map(block).join(" ").replace(/\s+/g, " ").trim().slice(0, 300);
+}
+
+const KIND_LABEL = { agent: "Agent step", check: "Mechanical check", call: "Calls a workflow", fork: "Fork" };
+
+function workflowLabel(file) {
+  const entry = workflowEntry(file);
+  return entry?.title ?? entry?.name ?? file;
+}
+
+function workflowLink(file, label) {
+  return h("a", { class: "kid-link", href: workflowHref(file), onclick: (e) => e.stopPropagation() }, h("span", { class: "chip plain", text: "workflow" }), label ?? workflowLabel(file));
+}
+
+function stepCalls(step) {
+  if (step.kind === "call" && step.call) return [{ name: null, call: step.call }];
+  return step.forks.filter((f) => f.call);
+}
+
+function routeItems(wf, stepId) {
+  return wf.edges
+    .filter((e) => e.from === stepId)
+    .map((e) =>
+      h(
+        "li",
+        {},
+        e.outcomes.length ? e.outcomes.map((o) => h("span", { class: "chip plain", text: o })) : h("span", { class: "chip plain", text: "done" }),
+        h("span", { text: "→" }),
+        h("b", { text: e.to === "@end" ? "End" : stepTitle(wf, e.to) }),
+        e.loop ? chip("loop", "loop") : null,
+      ),
+    );
+}
+
+function renderWorkflow(file) {
+  const detail = $("#detail");
+  if (state.definitionError === "missing") {
+    mounted = null;
+    detail.replaceChildren(
+      h(
+        "div",
+        { class: "notice" },
+        h("h2", { text: "Workflow not found" }),
+        h("p", {}, "No discoverable workflow in this project has the path ", h("code", { text: file }), ". It may have been renamed or removed."),
+        h("a", { href: "#/", text: "Workflows and runs" }),
+      ),
+    );
+    document.title = "Workflow not found · overmAInd";
+    return;
+  }
+  const def = state.definition;
+  if (!def || def.file !== file) {
+    mounted = null;
+    detail.replaceChildren(
+      state.definitionError === "unavailable"
+        ? h("div", { class: "notice" }, h("h2", { text: "Workflow unavailable" }), h("p", { text: "The workflow definitions could not be read. This page retries on the next change." }))
+        : h("div", { class: "skeleton" }),
+    );
+    return;
+  }
+  document.title = (def.title ?? file) + " · workflow · overmAInd";
+  if (def.error) {
+    mounted = null;
+    detail.replaceChildren(
+      h(
+        "div",
+        { class: "definition-error" },
+        h("div", { class: "run-title" }, h("h2", { text: def.name ?? def.file }), chip("blocked", "Invalid")),
+        h("div", { class: "run-meta" }, h("span", { class: "mono", text: def.file })),
+        h("p", { class: "banner blocked" }, h("b", { text: "Cannot read this definition · " }), def.error),
+        h("p", { class: "hint", text: "Other workflows are unaffected. This page updates when the file is saved." }),
+        def.callers.length ? [h("h3", { text: "Called by" }), h("div", { class: "kids" }, def.callers.map((c) => workflowLink(c.file, (c.title ?? c.file) + " · " + c.stepTitle)))] : null,
+      ),
+    );
+    return;
+  }
+  if (!mounted || mounted.kind !== "workflow" || !detail.contains(mounted.head)) mountDetail("workflow");
+  renderWorkflowHead(def);
+  renderSteps(def);
+  drawDiagram(false);
+  if (state.selected) openSheet(state.selected, false);
+}
+
+function renderWorkflowHead(def) {
+  const runs = runsOf(def.file);
+  const live = runs.filter(isLive).length;
+  const items = [
+    h("div", { class: "run-title" }, h("h2", { text: def.title }), def.problems.length ? chip("blocked", "Invalid") : h("span", { class: "chip plain", text: "Workflow" })),
+    h(
+      "div",
+      { class: "run-meta" },
+      h("span", { class: "mono", text: def.name ?? def.file }),
+      def.name ? h("span", { class: "mono", text: def.file }) : null,
+      h("span", { text: plural(def.steps.length, "step") }),
+      def.edges.some((e) => e.loop) ? h("span", { text: "loops" }) : null,
+      runs.length ? h("span", { text: plural(runs.length, "run") + (live ? " · " + live + " live" : "") }) : h("span", { text: "no runs yet" }),
+    ),
+  ];
+  for (const problem of def.problems)
+    items.push(h("p", { class: "banner blocked" }, h("b", { text: "Validation · " }), problem));
+  mounted.head.replaceChildren(...items);
+  mounted.tabs.querySelectorAll(".count")[1].textContent = String(def.steps.length);
+}
+
+function renderSteps(def) {
+  const runs = runsOf(def.file);
+  const about = [];
+  if (def.description.length) about.push(prose(def.description));
+  const facts = h("dl", { class: "facts" });
+  const fact = (label, ...value) => facts.append(h("dt", { text: label }), h("dd", {}, ...value));
+  if (def.name) {
+    const input = def.inputs.length ? " --input '{" + def.inputs.map((i) => '"' + i + '":…').join(",") + "}'" : "";
+    fact("Start", h("code", { class: "command", text: "overmaind start " + def.name + input }));
+  }
+  fact("Inputs", def.inputs.length ? def.inputs.map((i) => h("code", { text: i })) : "none");
+  fact("Outputs", def.outputs.length ? def.outputs.map((o) => h("code", { text: o })) : "none");
+  if (def.callers.length)
+    fact("Called by", h("div", { class: "kids" }, def.callers.map((c) => workflowLink(c.file, (c.title ?? c.file) + " · " + c.stepTitle))));
+  if (runs.length)
+    fact(
+      "Runs",
+      h(
+        "div",
+        { class: "kids" },
+        runs.slice(0, 6).map((r) => h("a", { class: "kid-link", href: "#/run/" + r.id }, chip(r.status, ""), shortId(r.id) + " · " + ago(r.updated))),
+      ),
+    );
+  about.push(facts);
+  const items = def.steps.map((step, i) => {
+    const preview = plainText(step.instructions);
+    const calls = stepCalls(step);
+    return h(
+      "li",
+      {
+        class: "step-card" + (state.selected === step.id ? " highlight" : ""),
+        tabindex: "0",
+        onclick: () => openSheet(step.id, true),
+        onkeydown: (e) => e.key === "Enter" && openSheet(step.id, true),
+      },
+      h("span", { class: "n", text: String(i + 1) }),
+      h("div", { class: "what" }, h("span", { text: step.title }), h("span", { class: "chip plain kind-" + step.kind, text: step.kind + (step.each ? " · each" : "") })),
+      preview ? h("p", { class: "preview", text: preview }) : null,
+      step.shared ? h("div", { class: "source" }, "Reusable step ", h("span", { class: "mono", text: step.shared })) : null,
+      calls.length ? h("div", { class: "kids" }, calls.map((c) => workflowLink(c.call, (c.name ? c.name + " · " : "") + workflowLabel(c.call)))) : null,
+      h("ul", { class: "routes compact" }, routeItems(def, step.id)),
+    );
+  });
+  mounted.steps.replaceChildren(
+    h("h3", { text: "About" }),
+    ...about,
+    h("h3", {}, "Steps ", h("span", { class: "hint", text: "· in document order" })),
+    h("ol", { class: "step-list" }, items),
+  );
+}
+
+function openDefinitionSheet(stepId, user) {
+  const wf = state.definition;
+  const step = wf?.steps.find((x) => x.id === stepId);
+  if (!step) return closeSheet();
+  const changed = state.selected !== stepId;
+  state.selected = stepId;
+  const calls = stepCalls(step);
+  const fallback =
+    step.kind === "check"
+      ? "The CLI runs a project check for this step and routes on its result. Read its command in the Markdown or with overmaind show."
+      : step.kind === "call"
+        ? "The called workflow runs as a child run. Its outputs become this step's result."
+        : step.kind === "fork"
+          ? "Each branch runs its workflow as a child run. Their outputs are joined by branch name."
+          : "No instructions.";
+  sheet.replaceChildren(
+    h("div", { class: "grab" }),
+    h(
+      "header",
+      {},
+      h("div", { class: "grow" }, h("div", { class: "kind", text: KIND_LABEL[step.kind] + (step.each ? " · each item" : "") }), h("h3", { text: step.title })),
+      h("button", { type: "button", class: "icon-button", "aria-label": "Close step details", onclick: closeSheet }, icon("M6 6l12 12M18 6L6 18")),
+    ),
+    h(
+      "dl",
+      {},
+      h("dt", { text: "Step ID" }),
+      h("dd", { class: "mono", text: step.id }),
+      step.shared ? [h("dt", { text: "Reusable step" }), h("dd", { class: "mono", text: step.shared })] : null,
+      step.kind === "call" && step.call ? [h("dt", { text: "Calls" }), h("dd", {}, workflowLink(step.call))] : null,
+      step.forks.length ? [h("dt", { text: "Branches" }), h("dd", { class: "kids" }, calls.map((f) => workflowLink(f.call, f.name + " · " + workflowLabel(f.call))))] : null,
+      step.items ? [h("dt", { text: "For each" }), h("dd", { class: "mono", text: step.items })] : null,
+      step.parallel ? [h("dt", { text: "Parallel" }), h("dd", { text: "Up to " + plural(step.parallel, "child run") + " at once" })] : null,
+      step.select ? [h("dt", { text: "Routes on" }), h("dd", {}, "child output ", h("code", { text: step.select }))] : null,
+      step.with.length ? [h("dt", { text: "Inputs" }), h("dd", {}, step.with.map((w) => h("div", { class: "mono", text: w.name + ": " + w.value })))] : null,
+      h("dt", { text: "Outcomes" }),
+      h("dd", {}, step.outcomes.map((o) => h("span", { class: "chip plain", text: o }))),
+    ),
+    h("h4", { text: "Instructions" }),
+    step.instructions.length ? prose(step.instructions) : h("p", { class: "hint", text: fallback }),
+    h("h4", { text: "Routes" }),
+    h("ul", { class: "routes" }, routeItems(wf, step.id)),
+  );
+  sheet.classList.add("open");
+  sheet.setAttribute("aria-hidden", "false");
+  if (user && changed) {
+    drawDiagram(false);
+    renderSteps(wf);
+  }
+}
+
 // ---------- diagram ----------
 
 function runFacts(run, wf) {
@@ -690,10 +1157,24 @@ function marker(id, cls) {
 
 let current = null;
 
-function drawDiagram(forceFit) {
-  if (!mounted || !state.session) return;
+const NO_FACTS = { perStep: new Map(), edgeCounts: new Map(), latest: null, open: null, visits: [] };
+
+// The diagram shows either a run over its workflow or a definition alone.
+function subject() {
+  if (!mounted) return null;
+  if (mounted.kind === "workflow") {
+    const wf = state.definition;
+    return wf?.layouts ? { key: "wf:" + wf.file, wf, run: null } : null;
+  }
+  if (!state.session) return null;
   const run = runById(state.session.focus);
-  const wf = state.session.workflows[run.workflow];
+  return run ? { key: run.id, wf: state.session.workflows[run.workflow], run } : null;
+}
+
+function drawDiagram(forceFit) {
+  const subj = subject();
+  if (!subj) return;
+  const { run, wf } = subj;
   const canvas = mounted.canvas;
   if (!wf) {
     canvas.replaceChildren(h("p", { class: "notice", text: "This run's workflow definition is unavailable." }));
@@ -702,17 +1183,17 @@ function drawDiagram(forceFit) {
   if (!canvas.clientWidth && state.tab !== "diagram" && window.innerWidth < 760) return;
   const dir = chooseDir(wf);
   const layout = wf.layouts[dir];
-  const key = run.id + "|" + dir;
+  const key = subj.key + "|" + dir;
   if (forceFit || state.fitted !== key || state.zoom === null) {
     state.zoom = fitScale(layout);
     if (layout.height * state.zoom < 40 || state.zoom < 0.55) state.zoom = Math.min(1, Math.max(0.55, state.zoom));
   }
   const firstForRun = state.fitted !== key;
   state.fitted = key;
-  const facts = runFacts(run, wf);
-  const status = statusOf(run);
-  const previous = state.counts.get(run.id) ?? new Map();
-  state.counts.set(run.id, facts.perStep);
+  const facts = run ? runFacts(run, wf) : NO_FACTS;
+  const status = run ? statusOf(run) : null;
+  const previous = (run && state.counts.get(run.id)) ?? new Map();
+  if (run) state.counts.set(run.id, facts.perStep);
 
   const nodes = new Map(layout.nodes.map((n) => [n.id, n]));
   const steps = new Map(wf.steps.map((x) => [x.id, x]));
@@ -779,11 +1260,11 @@ function drawDiagram(forceFit) {
   for (const id of ["@start", "@end"]) {
     const n = nodes.get(id);
     if (!n) continue;
-    const reached = id === "@end" ? run.status === "finished" : facts.visits.length > 0;
+    const reached = run && (id === "@end" ? run.status === "finished" : facts.visits.length > 0);
     const g = s(
       "g",
       { class: "terminal " + (id === "@start" ? "start" : "end") + (reached ? " reached" : ""), transform: "translate(" + n.x + "," + n.y + ")" },
-      s("title", { text: id === "@start" ? "Start" : run.status === "finished" ? "Finished" : "End" }),
+      s("title", { text: id === "@start" ? "Start" : run?.status === "finished" ? "Finished" : "End" }),
     );
     if (id === "@start") g.append(s("circle", { r: 8 }));
     else {
@@ -801,8 +1282,8 @@ function drawDiagram(forceFit) {
     const flash = previous.size > 0 && count > (previous.get(step.id) ?? 0);
     const cls = [
       "node",
-      count ? "visited" : "unvisited",
-      !isCurrent && count && run.status === "finished" ? "done" : "",
+      !run ? "plan" : count ? "visited" : "unvisited",
+      !isCurrent && count && run?.status === "finished" ? "done" : "",
       isCurrent ? "current " + nodeStatus : "",
       state.selected === step.id ? "selected" : "",
       flash ? "flash" : "",
@@ -820,7 +1301,7 @@ function drawDiagram(forceFit) {
         transform: "translate(" + x + "," + y + ")",
         tabindex: "0",
         role: "button",
-        "aria-label": step.title + (isCurrent ? ", current step" : "") + ", " + plural(count, "visit"),
+        "aria-label": step.title + (run ? (isCurrent ? ", current step" : "") + ", " + plural(count, "visit") : ", " + (KIND_LABEL[step.kind] ?? step.kind)),
         onclick: () => openSheet(step.id, true),
         onkeydown: (ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), openSheet(step.id, true)),
       },
@@ -855,7 +1336,7 @@ function drawDiagram(forceFit) {
 
   mounted.legend.replaceChildren(
     ...[
-      chip(status),
+      run ? chip(status) : h("span", { class: "chip plain", text: plural(wf.steps.length, "step") }),
       wf.edges.some((e) => e.loop) ? chip("loop", "loop") : null,
       facts.latest ? chip("latest", "last route") : null,
     ].filter(Boolean),
@@ -900,7 +1381,8 @@ function fit() {
 }
 
 function rotate() {
-  const wf = state.session.workflows[runById(state.session.focus).workflow];
+  const wf = subject()?.wf;
+  if (!wf) return;
   state.dir = chooseDir(wf) === "TB" ? "LR" : "TB";
   state.zoom = null;
   drawDiagram(true);
@@ -951,10 +1433,12 @@ function closeSheet() {
   sheet.classList.remove("open");
   sheet.setAttribute("aria-hidden", "true");
   drawDiagram(false);
-  if (state.session && mounted) renderVisits(runById(state.session.focus), state.session.workflows[runById(state.session.focus).workflow]);
+  if (mounted?.kind === "workflow" && state.definition && !state.definition.error) renderSteps(state.definition);
+  else if (mounted?.kind === "run" && state.session) renderVisits(runById(state.session.focus), state.session.workflows[runById(state.session.focus).workflow]);
 }
 
 function openSheet(stepId, user) {
+  if (mounted?.kind === "workflow") return openDefinitionSheet(stepId, user);
   const run = runById(state.session?.focus);
   const wf = run && state.session.workflows[run.workflow];
   const step = wf?.steps.find((x) => x.id === stepId);
@@ -977,9 +1461,9 @@ function openSheet(stepId, user) {
       {},
       h("dt", { text: "Step ID" }),
       h("dd", { class: "mono", text: step.id }),
-      step.call ? [h("dt", { text: "Calls" }), h("dd", { class: "mono", text: step.call })] : null,
+      step.call ? [h("dt", { text: "Calls" }), h("dd", {}, workflowLink(step.call))] : null,
       step.forks.length
-        ? [h("dt", { text: "Branches" }), h("dd", {}, step.forks.map((f) => h("div", { class: "mono", text: f.name + " → " + f.call })))]
+        ? [h("dt", { text: "Branches" }), h("dd", { class: "kids" }, step.forks.map((f) => workflowLink(f.call, f.name + " · " + workflowLabel(f.call))))]
         : null,
       step.parallel ? [h("dt", { text: "Parallel" }), h("dd", { text: "Up to " + plural(step.parallel, "child run") + " at once" })] : null,
       h("dt", { text: "Visits" }),
@@ -1035,33 +1519,39 @@ document.addEventListener("keydown", (e) => {
 // ---------- shell ----------
 
 function render() {
-  const focus = route();
-  app.dataset.view = focus ? "run" : "list";
+  app.dataset.view = parseRoute().kind;
   renderList();
   renderDetail();
 }
 
 function navigate() {
-  const focus = route();
-  if (focus !== state.focus) {
-    const sameTree = focus && state.session?.runs.some((r) => r.id === focus);
-    state.focus = focus;
+  const r = parseRoute();
+  const key = routeKey(r);
+  if (key !== state.focus) {
+    const sameTree = r.kind === "run" && state.session?.runs.some((x) => x.id === r.id);
+    state.focus = key;
     state.selected = null;
     sheet.classList.remove("open");
+    sheet.setAttribute("aria-hidden", "true");
     state.zoom = null;
     if (!sameTree) {
       state.session = null;
       state.sessionError = null;
       state.tab = "diagram";
       state.dir = null;
-    } else state.session.focus = focus;
+    } else state.session.focus = r.id;
+    if (r.kind !== "workflow" || state.definition?.file !== r.file) {
+      state.definition = null;
+      state.definitionError = null;
+    }
   }
   render();
   refresh();
 }
 
 $("#back").addEventListener("click", () => {
-  const run = state.session && runById(state.session.focus);
+  const r = parseRoute();
+  const run = r.kind === "run" && state.session && runById(state.session.focus);
   location.hash = run?.parent ? "#/run/" + run.parent : "#/";
 });
 for (const b of $("#filters").querySelectorAll("button")) b.addEventListener("click", () => setFilter(b.dataset.filter));

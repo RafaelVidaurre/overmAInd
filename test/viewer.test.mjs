@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -350,4 +350,253 @@ test("the viewer explains when a workflow edit is waiting for its previous worke
   assert.equal(body.status, "blocked");
   assert.equal(body.blocked, "handoff");
   assert.ok(!JSON.stringify(body).includes(work.claim));
+});
+
+const SHARED = `# Evaluate a draft
+
+\`\`\`flow
+outcomes: [accepted, revise]
+\`\`\`
+
+Read the draft. Report \`accepted\` or \`revise\`.
+`;
+
+const CATALOG = {
+  ".overmaind/workflows/release.md": RELEASE,
+  ".overmaind/workflows/asset.md": ASSET,
+  ".overmaind/workflows/notes.md": `# Write notes
+
+Draft **notes**, then review them. See [the guide](https://example.com/guide) or [this file](./asset.md).
+
+\`\`\`flow
+inputs: [topic]
+outputs: {notes: $steps.write.notes}
+\`\`\`
+
+## Gather
+
+1. Read the log.
+2. Group the changes.
+
+\`\`\`sh
+git log --oneline
+\`\`\`
+
+## Verify
+
+\`\`\`flow
+check: [node, scripts/secret-check.mjs]
+\`\`\`
+
+| Outcome | Next step |
+| --- | --- |
+| pass | [Write](#write) |
+| fail | [Gather](#gather) |
+
+## Write
+
+Write the notes. <script>alert(1)</script>
+
+## Review
+
+\`\`\`flow
+use: ../steps/evaluate.md
+with: {text: $steps.write.notes}
+\`\`\`
+
+| Outcome | Next step |
+| --- | --- |
+| accepted | [Finish](#end) |
+| revise | [Write](#write) |
+`,
+  ".overmaind/workflows/checks.md": `# Run checks
+
+\`\`\`flow
+outputs: {}
+\`\`\`
+
+## Sample
+
+\`\`\`flow
+fork:
+  docs: {call: ../../docs/flows/docs.md}
+  notes:
+    call: ./notes.md
+    with: {topic: checks}
+\`\`\`
+`,
+  ".overmaind/workflows/broken.md": "# Broken\n\n## Only\n\nGo.\n\n| Outcome | Next step |\n| --- | --- |\n| ok | [Nowhere](#nowhere) |\n",
+  ".overmaind/workflows/orphan.md": "# Orphan\n\n## Delegate\n\n```flow\ncall: ./missing.md\n```\n",
+  ".overmaind/steps/evaluate.md": SHARED,
+  "docs/flows/docs.md": "# Check the docs\n\n## Read\n\nRead them.\n",
+};
+
+async function catalogFixture(t) {
+  const fx = await fixture(t);
+  for (const [file, text] of Object.entries(CATALOG)) {
+    await mkdir(join(fx.project, file, ".."), { recursive: true });
+    await writeFile(join(fx.project, file), text);
+  }
+  return fx;
+}
+
+const definition = (base, file) =>
+  getJSON(base, "/api/workflows/" + encodeURIComponent(file));
+
+test("a project without runs lists and explains its workflows without creating state", async (t) => {
+  const { project, state, viewer, cli } = await catalogFixture(t);
+  const base = await viewer();
+  assert.deepEqual((await getJSON(base, "/api/runs")).body, []);
+
+  const list = (await getJSON(base, "/api/workflows")).body;
+  assert.deepEqual(
+    list.map((w) => [w.name, w.problem === null]),
+    [
+      ["asset", true],
+      ["broken", false],
+      ["checks", true],
+      ["notes", true],
+      ["orphan", false],
+      ["release", true],
+    ],
+  );
+  const notes = list.find((w) => w.name === "notes");
+  assert.equal(notes.title, "Write notes");
+  assert.equal(notes.summary, "Draft notes, then review them. See the guide or this file.");
+  assert.deepEqual(notes.inputs, ["topic"]);
+  assert.match(list.find((w) => w.name === "broken").problem, /unknown destination #nowhere/);
+  assert.match(list.find((w) => w.name === "orphan").problem, /^Missing file \.overmaind\/workflows\/missing\.md$/);
+
+  const { status, body } = await definition(base, ".overmaind/workflows/notes.md");
+  assert.equal(status, 200);
+  assert.equal(body.revision, (await cli("show", "notes")).revision, "the same revision a new run records");
+  assert.deepEqual(body.outputs, ["notes"]);
+  assert.deepEqual(
+    body.steps.map((s) => [s.id, s.kind, s.shared]),
+    [
+      ["gather", "agent", null],
+      ["verify", "check", null],
+      ["write", "agent", null],
+      ["review", "agent", ".overmaind/steps/evaluate.md"],
+    ],
+  );
+  const [gather, verify, write, review] = body.steps;
+  assert.equal(gather.instructions[0].t, "list");
+  assert.deepEqual(gather.instructions[1], { t: "pre", lang: "sh", v: "git log --oneline" });
+  assert.deepEqual(review.outcomes, ["accepted", "revise"]);
+  assert.deepEqual(review.with, [{ name: "text", value: "$steps.write.notes" }]);
+  assert.match(JSON.stringify(review.instructions), /Read the draft/);
+  assert.deepEqual(verify.instructions, []);
+  // Raw HTML is carried as text, and only web links stay links.
+  assert.ok(write.instructions[0].c.some((n) => n.t === "code" && n.v === "<script>"));
+  const links = body.description[0].c.filter((n) => n.t === "link");
+  assert.deepEqual(links.map((l) => l.href), ["https://example.com/guide", null]);
+  assert.ok(body.edges.some((e) => e.from === "review" && e.to === "write" && e.loop));
+  assert.ok(body.edges.some((e) => e.from === "verify" && e.to === "gather" && e.loop));
+  assert.equal(body.layouts.TB.nodes.length, body.steps.length + 2);
+  assert.deepEqual(body.callers, [
+    { file: ".overmaind/workflows/checks.md", title: "Run checks", step: "sample", stepTitle: "Sample" },
+  ]);
+  assert.equal(JSON.stringify(body).includes("secret-check"), false, "check commands stay out of the browser");
+
+  // Fork branches can be followed, including into a workflow outside the
+  // workflows directory that the project calls.
+  const checks = (await definition(base, ".overmaind/workflows/checks.md")).body;
+  assert.deepEqual(checks.steps[0].forks, [
+    { name: "docs", call: "docs/flows/docs.md" },
+    { name: "notes", call: ".overmaind/workflows/notes.md" },
+  ]);
+  const docs = await definition(base, "docs/flows/docs.md");
+  assert.equal(docs.status, 200);
+  assert.equal(docs.body.name, null);
+  assert.equal(docs.body.title, "Check the docs");
+
+  // A broken file reports its own error; a missing child is reported where
+  // it is called and can still be opened as a missing definition.
+  const broken = (await definition(base, ".overmaind/workflows/broken.md")).body;
+  assert.equal(broken.title, null);
+  assert.match(broken.error, /unknown destination/);
+  const orphan = (await definition(base, ".overmaind/workflows/orphan.md")).body;
+  assert.equal(orphan.error, null);
+  assert.equal(orphan.steps[0].call, ".overmaind/workflows/missing.md");
+  assert.equal(orphan.problems.length, 1);
+  const missing = (await definition(base, ".overmaind/workflows/missing.md")).body;
+  assert.match(missing.error, /^Missing file/);
+  assert.equal(JSON.stringify(list).includes(project), false, "no absolute paths");
+  assert.equal(JSON.stringify(missing).includes(project), false, "no absolute paths");
+
+  // Lookups are limited to discoverable definitions.
+  for (const file of [
+    ".overmaind/steps/evaluate.md",
+    "package.json",
+    "../project/.overmaind/workflows/notes.md",
+    "/etc/hosts",
+    ".overmaind/workflows/nope.md",
+  ])
+    assert.equal((await definition(base, file)).status, 404, file);
+  assert.equal((await raw(new URL("/api/workflows/%E0", base))).status, 404);
+  assert.equal((await raw(new URL("/api/workflows", base), { method: "POST" })).status, 405);
+  assert.equal(
+    (await raw(new URL("/api/workflows", base), { host: "attacker.example" })).status,
+    421,
+  );
+  assert.equal(existsSync(state), false, "browsing workflows creates no run state");
+});
+
+test("an empty project lists no workflows and creates nothing", async (t) => {
+  const { project, state, viewer } = await fixture(t);
+  await rm(join(project, ".overmaind"), { recursive: true });
+  const base = await viewer();
+  assert.deepEqual((await getJSON(base, "/api/workflows")).body, []);
+  assert.equal(existsSync(join(project, ".overmaind")), false);
+  assert.equal(existsSync(state), false);
+});
+
+test("workflow edits reach open pages and a broken edit stays with its file", async (t) => {
+  const { project, viewer } = await catalogFixture(t);
+  const base = await viewer();
+  const stream = events(base);
+  t.after(stream.close);
+  await stream.ready;
+  const initial = await stream.next(1);
+  const file = join(project, ".overmaind/workflows/asset.md");
+  await writeFile(file, ASSET.replace("Model it.", "Sculpt it."));
+  assert.notEqual(await stream.next(2), initial, "an edit produces a change event");
+  const asset = (await definition(base, ".overmaind/workflows/asset.md")).body;
+  assert.match(JSON.stringify(asset.steps[0].instructions), /Sculpt it/);
+
+  await writeFile(file, ASSET.replace("(#model-the-mesh)", "(#gone)"));
+  await stream.next(3);
+  const list = (await getJSON(base, "/api/workflows")).body;
+  assert.match(list.find((w) => w.name === "asset").problem, /unknown destination #gone/);
+  assert.match(list.find((w) => w.name === "release").problem, /asset\.md/, "callers report the broken child");
+  assert.equal(list.find((w) => w.name === "notes").problem, null);
+  assert.equal((await definition(base, ".overmaind/workflows/notes.md")).status, 200);
+  assert.ok((await definition(base, ".overmaind/workflows/asset.md")).body.error);
+
+  await writeFile(join(project, ".overmaind/steps/evaluate.md"), SHARED.replace("Read the draft.", "Read the final draft."));
+  await stream.next(4);
+  const notes = (await definition(base, ".overmaind/workflows/notes.md")).body;
+  assert.match(JSON.stringify(notes.steps[3].instructions), /Read the final draft/, "shared step edits are followed");
+
+  await writeFile(join(project, ".overmaind/workflows/added.md"), "# Added\n\n## Go\n\nGo.\n");
+  await stream.next(5);
+  assert.ok((await getJSON(base, "/api/workflows")).body.some((w) => w.name === "added"));
+});
+
+test("workflows stay readable when run storage cannot be read", async (t) => {
+  const { project, state, viewer, cli } = await catalogFixture(t);
+  const work = await cli("start", "asset", "--input", '{"name":"rock"}');
+  const base = await viewer();
+  const runs = await getJSON(base, "/api/runs");
+  assert.equal(runs.body[0].id, work.run);
+  const db = join(state, (await readdir(state))[0], "runs.sqlite");
+  await writeFile(db, "not a database");
+  for (const suffix of ["-wal", "-shm"]) await rm(db + suffix, { force: true });
+  const fresh = await viewer();
+  assert.equal((await getJSON(fresh, "/api/runs")).status, 500);
+  const list = await getJSON(fresh, "/api/workflows");
+  assert.equal(list.status, 200);
+  assert.equal(list.body.length, 6);
+  assert.equal((await definition(fresh, ".overmaind/workflows/asset.md")).status, 200);
 });

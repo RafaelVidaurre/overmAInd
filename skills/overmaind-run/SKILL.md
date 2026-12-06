@@ -6,7 +6,7 @@ description: Start, inspect, resume, or hand off a project workflow using the ov
 Use Node.js 24+ and run commands from the user's project. Invoke this skill’s bundled CLI for every command, including the arguments returned for the next step. This keeps the instructions and runtime on the same release. Replace `SKILL_DIR` with the absolute directory containing this SKILL.md:
 
 ```sh
-npx --yes --prefer-offline --package="SKILL_DIR/assets/overmaind-0.2.1.tgz" -- overmaind runs --json
+npx --yes --prefer-offline --package="SKILL_DIR/assets/overmaind-0.3.0.tgz" -- overmaind runs --json
 ```
 
 **Pick up the right run.** For new work, use `list`, `show NAME`, then `start NAME --input JSON --agent LABEL`. For ongoing work, use `runs` and `status RUN` to identify it, then `resume RUN --agent LABEL`. Use the original project and machine. If the run used a custom `OVERMAIND_STATE_DIR`, the successor needs that location too.

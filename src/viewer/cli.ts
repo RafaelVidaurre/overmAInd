@@ -7,9 +7,10 @@ const help = `overmaind viewer · watch this project's runs in a browser
 
   overmaind viewer [--port N] [--host ADDRESS] [--allow-host NAME]
 
-Serves a read-only, live view of the current project's runs: workflow
-diagrams with routes and loops, current and previous visits, and nested or
-parallel child runs. It never changes run state.
+Serves a read-only, live view of the current project: its workflow
+definitions with steps, instructions, routes and loops, and its runs with
+current and previous visits and nested or parallel child runs. It never
+changes run state or workflow files, and browsing workflows needs no run.
 
   --project DIR       Choose the project (default: nearest .overmaind or .git)
   --port N            Port to listen on (default 4317, 0 picks a free port)
@@ -19,7 +20,7 @@ parallel child runs. It never changes run state.
   --json              Print the address as JSON
 
 The viewer has no sign-in. Binding a non-loopback address exposes run
-progress to anyone who can reach it.`;
+progress and workflow instructions to anyone who can reach it.`;
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -60,7 +61,7 @@ async function main() {
     console.log("Project " + project);
     if (!isLoopback(host))
       console.log(
-        "Warning: listening on " + host + " without sign-in. Anyone who can reach it sees run progress.",
+        "Warning: listening on " + host + " without sign-in. Anyone who can reach it sees run progress and workflow instructions.",
       );
     console.log("Read-only. Press Ctrl+C to stop.");
   }

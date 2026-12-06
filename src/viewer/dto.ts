@@ -114,3 +114,73 @@ export interface SessionDTO {
   runs: RunDTO[];
   workflows: Record<string, WorkflowDTO>;
 }
+
+// Workflow definitions discovered in the project. These come from the
+// project's Markdown, not from run state. Check commands stay out of the
+// browser; `overmaind show` prints them.
+
+export type InlineDTO =
+  | { t: "text"; v: string }
+  | { t: "code"; v: string }
+  | { t: "strong" | "em" | "del"; c: InlineDTO[] }
+  | { t: "link"; href: string | null; c: InlineDTO[] }
+  | { t: "br" };
+
+export type BlockDTO =
+  | { t: "p"; c: InlineDTO[] }
+  | { t: "h"; depth: number; c: InlineDTO[] }
+  | { t: "pre"; lang: string | null; v: string }
+  | { t: "quote"; c: BlockDTO[] }
+  | {
+      t: "list";
+      ordered: boolean;
+      start: number | null;
+      items: { checked: boolean | null; c: BlockDTO[] }[];
+    }
+  | { t: "table"; rows: InlineDTO[][][] }
+  | { t: "hr" };
+
+export interface WorkflowEntryDTO {
+  file: string;
+  /** Name accepted by `overmaind start`; null outside the workflows directory. */
+  name: string | null;
+  title: string | null;
+  summary: string;
+  steps: number;
+  inputs: string[];
+  /** Project-relative files this workflow calls directly. */
+  calls: string[];
+  /** Why the definition cannot be parsed or validated, if it cannot. */
+  problem: string | null;
+}
+
+export interface DefinitionStepDTO extends StepDTO {
+  instructions: BlockDTO[];
+  /** Reusable step file supplying instructions and outcomes. */
+  shared: string | null;
+  /** List expression for a per-item call. */
+  items: string | null;
+  select: string | null;
+  /** Input bindings written as authored expressions. */
+  with: { name: string; value: string }[];
+}
+
+export interface WorkflowDefinitionDTO {
+  file: string;
+  name: string | null;
+  /** Content revision, matching the one recorded by new runs. */
+  revision: string | null;
+  title: string | null;
+  description: BlockDTO[];
+  inputs: string[];
+  outputs: string[];
+  steps: DefinitionStepDTO[];
+  edges: EdgeDTO[];
+  layouts: { TB: LayoutDTO; LR: LayoutDTO } | null;
+  /** Discoverable workflows with a step that calls this one. */
+  callers: { file: string; title: string | null; step: string; stepTitle: string }[];
+  /** The file itself could not be parsed. */
+  error: string | null;
+  /** Parsed, but validation of calls or bindings failed. */
+  problems: string[];
+}

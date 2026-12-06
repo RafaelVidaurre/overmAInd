@@ -31,7 +31,7 @@ const requested = process.argv.slice(2);
 const baselines = requested.length ? requested : releaseTags;
 for (const tag of requested.length
   ? requested
-  : ["v0.1.0", "v0.2.0"].filter((tag) => tag !== "v" + current)) {
+  : ["v0.1.0", "v0.2.0", "v0.2.1"].filter((tag) => tag !== "v" + current)) {
   if (!stableTag.test(tag) || !releaseTags.includes(tag))
     throw new Error(
       `Missing historical release ${tag}. Fetch the release tags and their history before testing upgrades.`,
