@@ -7,19 +7,19 @@ overmAInd is a local CLI for following workflows written in Markdown. An agent i
 With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install the current release:
 
 ```sh
-npx skills add RafaelVidaurre/overmAInd@v0.3.0
+npx skills add RafaelVidaurre/overmAInd@v0.4.0
 ```
 
 Select `overmaind-author`, `overmaind-run`, or both, and choose your agent. Then ask **“Use overmaind-author to create a draft workflow”** or **“Use overmaind-run to follow the draft workflow.”** Each skill includes the built CLI. The first invocation can fetch runtime dependencies into npm's cache. Workflows and run state belong to the project where the agent runs the command.
 
-You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.3.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
+You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.4.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
 
 ### Standalone terminal command
 
 To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.3.0/overmaind-0.3.0.tgz
+npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.4.0/overmaind-0.4.0.tgz
 overmaind --version
 ```
 
@@ -29,7 +29,7 @@ Choose a tag from the [release notes](https://github.com/RafaelVidaurre/overmAIn
 
 Each installed skill runs a release-specific CLI archive so npm caches different releases separately. Use its documented command prefix with `--version` to see the active runtime. `overmaind --version` reports the standalone executable on your PATH. Restart a running viewer after updating it.
 
-You can upgrade directly from 0.1.0, 0.2.0 or 0.2.1 to 0.3.0 and resume existing runs with their history and visit claims. The CLI applies pending storage migrations together on the next successful write. To apply them separately, run `overmaind migrate` in the project. Read-only inspection leaves the database format intact. Versions 0.2.1 and 0.3.0 use the same storage format as 0.2.0. Starting with 0.2.0, incompatible storage produces an explicit error. The original 0.1.0 executable predates that guard. Before a future storage-breaking upgrade, stop older writers and follow that release’s backup and rollback instructions.
+Version 0.4.0 can resume runs created by 0.1.0 through 0.3.0, including their outstanding visit claims. It records which entry point a new run used. Read-only inspection leaves storage untouched. The first successful write or an explicit `overmaind migrate` upgrades storage to format 2. Stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-040).
 
 ## Use it in your project
 

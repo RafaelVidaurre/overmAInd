@@ -9,6 +9,12 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.4.0
+
+Stop all overmAInd processes that use the state directory, including agents with older skill-bundled CLIs. Copy the full state directory to a private backup, including any SQLite sidecar files. The directory is `$OVERMAIND_STATE_DIR` when configured, otherwise `$XDG_STATE_HOME/overmaind`, defaulting to `~/.local/state/overmaind`. A copy of the complete directory covers all its projects and preserves visit claims. Keep the matching workflow Markdown in version control.
+
+The first successful write upgrades each project's database to format 2. To roll back, stop the processes again, move the current state directory aside, restore the complete backup to its original location, and reinstall the previous CLI and skills. Restore compatible workflow definitions before resuming. Runs and changes since the backup remain in the directory you moved aside. Versions 0.2.0 through 0.3.0 refuse format 2. Version 0.1.0 lacks this guard and must only be used with compatible, restored data.
+
 ## Adding a storage migration
 
 A release may keep the same storage format. When the representation changes, append one module in `src/migrations/` for the transition from format N to N+1. Register it in numeric order. Set `readsPrevious` according to whether the current read paths can interpret the previous representation without conversion. Include JSON values and their meaning in this decision. If inspection requires conversion, the CLI and viewer direct the user to `overmaind migrate`.

@@ -617,14 +617,13 @@ function renderWorkflow(file) {
   if (!mounted || mounted.kind !== "workflow" || !detail.contains(mounted.head)) mount("workflow");
   const firstPara = def.description.find((b) => b.t === "p");
   mounted.head.replaceChildren(
-    h("div", { class: "title-row" }, h("h1", { text: def.title }), def.problems.length ? chip("blocked", "Invalid") : null),
+    h("div", { class: "title-row" }, h("h1", { text: def.title }), def.problems.length ? chip("blocked", "Invalid") : null,
+      h("button", { type: "button", class: "workflow-details", text: "Workflow details", onclick: selectOverview })),
     firstPara ? h("p", { class: "lede" }, inlineNodes(firstPara.c)) : null,
     ...def.problems.map((p) => h("p", { class: "banner blocked" }, h("b", { text: "Validation · " }), p)),
   );
-  // On a narrow screen the starts sit above the diagram; on a wide one they
-  // are drawn in it and described in the inspector.
-  drawDiagram();
   renderInspector();
+  drawDiagram();
 }
 
 function startCommand(def, start) {
@@ -815,6 +814,14 @@ function renderActivity(run, wf) {
 
 // ---------- inspector ----------
 
+function selectOverview() {
+  state.selected = null;
+  mounted.overview = true;
+  renderInspector();
+  drawDiagram();
+  if (narrow()) openSheet();
+}
+
 function select(id) {
   state.selected = id;
   renderInspector();
@@ -823,6 +830,7 @@ function select(id) {
 }
 
 function clearSelection() {
+  if (mounted) mounted.overview = false;
   state.selected = null;
   closeSheet();
   renderInspector();
@@ -954,7 +962,7 @@ function inspectorContent() {
     const body = isStart(state.selected) ? startPanel(wf, state.selected) : state.selected === END ? null : stepPanel(wf, state.selected, run);
     if (body)
       return [
-        h("button", { type: "button", class: "back-link", onclick: clearSelection }, icon("back"), h("span", { text: run ? "Run activity" : "Overview" })),
+        h("button", { type: "button", class: "back-link", onclick: clearSelection }, icon("back"), h("span", { text: run ? "Run activity" : "Back to workflow" })),
         ...body.flat().filter(Boolean),
       ];
   }
@@ -964,10 +972,19 @@ function inspectorContent() {
 
 function renderInspector() {
   if (!mounted) return;
+  const exposed = !!(state.selected || mounted.overview);
+  mounted.inspector.parentElement.classList.toggle("diagram-only", mounted.kind === "workflow" && !exposed);
+  if (mounted.kind === "workflow" && !exposed) {
+    mounted.inspector.replaceChildren();
+    return;
+  }
   const content = inspectorContent();
+  if (mounted.kind === "workflow" && !state.selected && !narrow()) {
+    content.unshift(h("button", { type: "button", class: "back-link", text: "Back to workflow", onclick: clearSelection }));
+  }
   if (narrow()) {
     mounted.inspector.replaceChildren();
-    if (state.selected) sheetBody.replaceChildren(...content);
+    if (exposed) sheetBody.replaceChildren(...content);
     return;
   }
   const top = mounted.inspector.scrollTop;
@@ -1209,6 +1226,7 @@ function navigate() {
   const key = routeKey(r);
   if (key !== state.focus) {
     const sameTree = r.kind === "run" && state.session?.runs.some((x) => x.id === r.id);
+    if (mounted) mounted.overview = false;
     state.focus = key;
     state.selected = null;
     state.fitted = null;
@@ -1235,7 +1253,7 @@ $("#back").addEventListener("click", () => {
 for (const b of $("#filters").querySelectorAll("button")) b.addEventListener("click", () => setList(b.dataset.filter));
 window.addEventListener("hashchange", navigate);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && state.selected) clearSelection();
+  if (e.key === "Escape" && (state.selected || mounted?.overview)) clearSelection();
 });
 let resizeTimer = 0;
 let wasNarrow = narrow();
@@ -1246,6 +1264,7 @@ window.addEventListener("resize", () => {
       wasNarrow = narrow();
       closeSheet();
       renderDetail();
+      if (wasNarrow && (state.selected || mounted?.overview)) openSheet();
     } else drawDiagram();
   }, 120);
 });
