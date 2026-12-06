@@ -1,0 +1,926 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visit results · design mockup (not released)</title>
+<style>
+:root {
+  --bg:#f5f6f8; --panel:#fff; --panel-2:#f0f2f5; --line:#e3e6eb; --line-strong:#c6ccd6; --route:#a9b1be;
+  --text:#161a21; --muted:#59616f; --faint:#8a92a0; --accent:#4b57d1; --accent-soft:#e8eafb;
+  --active:#2f6fe4; --active-soft:#e4edfd; --waiting:#b4730f; --waiting-soft:#fcf1dc;
+  --blocked:#cf4136; --blocked-soft:#fce6e4; --finished:#2a8d5b; --finished-soft:#e1f3e8;
+  --k-agent:#4b57d1; --k-check:#7b8494; --k-call:#0f8a8a; --k-start:#2a8d5b;
+  --shadow:0 1px 2px rgb(16 20 30/5%),0 3px 12px rgb(16 20 30/5%); --radius:12px;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
+}
+* { box-sizing:border-box; }
+body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:#dfe2e8; color:var(--text); -webkit-font-smoothing:antialiased; }
+button { font:inherit; color:inherit; }
+code, .mono { font-family:var(--mono); font-size:12px; }
+.ribbon { background:repeating-linear-gradient(135deg,#ffe58a 0 14px,#ffd84d 14px 28px); color:#3a2c00; font-weight:700; text-align:center; padding:6px 10px; font-size:12.5px; letter-spacing:.02em; }
+.controls { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:10px 16px; background:#fff; border-bottom:1px solid var(--line); position:sticky; top:0; z-index:20; }
+.controls .grp { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+.controls .lbl { font-size:11.5px; font-weight:650; text-transform:uppercase; letter-spacing:.06em; color:var(--faint); margin-right:4px; }
+.controls button { border:1px solid var(--line); background:var(--panel-2); border-radius:8px; padding:4px 10px; cursor:pointer; font-size:12.5px; color:var(--muted); font-weight:550; }
+.controls button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:#fff; }
+.stagewrap { display:flex; gap:18px; padding:18px; align-items:flex-start; justify-content:center; }
+.frame { background:var(--bg); border-radius:14px; box-shadow:0 10px 40px rgb(0 0 0/18%); overflow:hidden; position:relative; display:flex; flex-direction:column; flex:none; }
+.frame.desktop { width:min(1240px, calc(100vw - 380px)); min-width:900px; height:760px; }
+.frame.phone { width:390px; height:800px; border-radius:36px; border:10px solid #15181e; }
+#notes { width:320px; flex:none; background:#fffbe6; border:1px solid #f0dc8a; border-radius:12px; padding:12px 14px; font-size:13px; position:sticky; top:70px; max-height:calc(100vh - 90px); overflow:auto; }
+#notes h3 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:.07em; color:#8a6a00; }
+#notes ol { margin:0; padding-left:18px; display:grid; gap:7px; }
+#notes .rel { margin-top:10px; padding-top:8px; border-top:1px dashed #e6cf73; color:#6b5600; font-size:12px; }
+#notes[hidden] { display:none; }
+
+/* App chrome (matches the 0.4.0 viewer) */
+.topbar { height:50px; flex:none; display:flex; align-items:center; gap:10px; padding:0 14px; background:var(--panel); border-bottom:1px solid var(--line); }
+.brand { font-weight:600; display:flex; align-items:center; gap:8px; }
+.brand b { color:var(--accent); }
+.logo { width:20px; height:20px; border-radius:6px; background:linear-gradient(135deg,var(--accent),#8f99ff); }
+.project { color:var(--muted); font-size:13px; }
+.project::before { content:"/"; margin-right:10px; color:var(--line-strong); }
+.live { margin-left:auto; font-size:12px; color:var(--muted); display:flex; gap:6px; align-items:center; }
+.live i { width:7px; height:7px; border-radius:50%; background:var(--finished); }
+.icon-button { display:inline-grid; place-items:center; width:34px; height:34px; border:0; border-radius:10px; background:transparent; cursor:pointer; }
+.icon-button:hover { background:var(--panel-2); }
+.body { flex:1; min-height:0; display:grid; }
+.desktop .body { grid-template-columns:280px minmax(0,1fr); }
+.listpane { overflow:auto; border-right:1px solid var(--line); padding:12px; display:grid; grid-template-columns:minmax(0,1fr); gap:8px; align-content:start; }
+.segmented { display:flex; padding:3px; border-radius:10px; background:var(--panel-2); border:1px solid var(--line); margin-bottom:4px; }
+.segmented span { flex:1; text-align:center; padding:5px; border-radius:7px; font-size:13px; color:var(--muted); font-weight:550; }
+.segmented span.on { background:var(--panel); color:var(--text); box-shadow:var(--shadow); }
+.card { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; padding:11px 13px; border-radius:var(--radius); background:var(--panel); border:1px solid var(--line); cursor:pointer; }
+.card.on { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.card .row { display:flex; gap:8px; align-items:center; }
+.card .title { min-width:0; font-weight:620; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.card .now { font-size:13px; color:var(--muted); }
+.card .meta { font-size:12px; color:var(--faint); display:flex; gap:10px; align-items:center; }
+.detail { min-width:0; min-height:0; display:flex; flex-direction:column; }
+.page-head { padding:12px 18px 10px; background:var(--panel); border-bottom:1px solid var(--line); display:grid; gap:5px; }
+.title-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.title-row h1 { margin:0; font-size:18px; letter-spacing:-.02em; }
+.meta { margin:0; display:flex; flex-wrap:wrap; gap:2px 14px; color:var(--muted); font-size:12.5px; align-items:center; }
+.meta b { color:var(--text); }
+.meta a, .linkish { color:var(--accent); cursor:pointer; text-decoration:none; background:none; border:0; padding:0; font-weight:500; }
+.linkish:hover { text-decoration:underline; }
+.crumbs { display:flex; gap:4px; font-size:12px; color:var(--muted); align-items:center; flex-wrap:wrap; }
+.crumbs a { padding:1px 6px; border-radius:6px; background:var(--panel-2); cursor:pointer; }
+.crumbs [aria-current] { color:var(--text); font-weight:600; }
+.banner { margin:2px 0 0; padding:8px 12px; border-radius:10px; font-size:13px; background:var(--waiting-soft); border:1px solid color-mix(in srgb,var(--waiting) 35%,transparent); display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.banner b { color:var(--waiting); }
+.workspace { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 380px; }
+.board { overflow:auto; min-height:0; padding:8px 0 30px; }
+.inspector { overflow:auto; padding:14px 18px 30px; border-left:1px solid var(--line); background:var(--bg); }
+.section-label { margin:20px 0 8px; font-size:11.5px; font-weight:650; text-transform:uppercase; letter-spacing:.07em; color:var(--faint); }
+.section-label:first-child { margin-top:2px; }
+.chip { display:inline-flex; align-items:center; gap:5px; padding:1px 8px; border-radius:999px; font-size:11.5px; font-weight:600; white-space:nowrap; background:var(--panel-2); color:var(--muted); line-height:18px; }
+.chip::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+.chip.active { background:var(--active-soft); color:var(--active); }
+.chip.waiting { background:var(--waiting-soft); color:var(--waiting); }
+.chip.finished { background:var(--finished-soft); color:var(--finished); }
+.chip.plain::before { display:none; }
+.outcome { font-family:var(--mono); font-size:12px; padding:0 6px; border-radius:6px; background:var(--panel-2); white-space:nowrap; }
+.clip { display:inline-flex; align-items:center; gap:3px; font-size:12px; font-weight:600; color:var(--muted); font-variant-numeric:tabular-nums; }
+.clip svg { width:13px; height:13px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.new { outline:2px dashed #e0b400; outline-offset:2px; border-radius:6px; }
+.shownew .new { outline-color:#e0b400; }
+body:not(.shownew) .new { outline:none; }
+
+/* Visits */
+.visits { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+.visit { display:grid; grid-template-columns:auto 1fr auto; gap:2px 10px; padding:8px 10px; border-radius:10px; background:var(--panel); border:1px solid var(--line); cursor:pointer; }
+.visit:hover { border-color:var(--line-strong); }
+.visit .n { grid-row:span 3; font-family:var(--mono); font-size:11.5px; color:var(--faint); padding-top:2px; }
+.visit .what { display:flex; gap:8px; align-items:center; min-width:0; }
+.visit .what b { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.visit .att { font-size:12px; color:var(--faint); }
+.visit .route { color:var(--muted); font-size:13px; display:flex; gap:6px; align-items:center; grid-column:2; }
+.visit .when { color:var(--faint); font-size:12px; grid-column:2; }
+.visit .side { grid-row:1; grid-column:3; }
+.visit .desc { grid-column:2 / -1; display:grid; gap:2px; margin-top:4px; }
+.visit.current { border-color:var(--active); }
+.visit.current.waiting { border-color:var(--waiting); }
+.desc-line { font-size:12.5px; color:var(--muted); display:flex; gap:6px; align-items:baseline; flex-wrap:wrap; }
+.desc-line b { color:var(--text); font-weight:580; }
+.rel { font-size:11px; font-weight:650; letter-spacing:.04em; text-transform:uppercase; padding:0 6px; border-radius:5px; }
+.rel.made { background:var(--accent-soft); color:var(--accent); }
+.rel.supplied { background:#efe7da; color:#7a5320; }
+.rel.reviewed { background:var(--panel-2); color:var(--muted); }
+.panel-head { display:grid; gap:4px; margin-bottom:10px; }
+.panel-head h2 { margin:0; font-size:17px; }
+.kind { font-size:11.5px; font-weight:650; letter-spacing:.05em; text-transform:uppercase; color:var(--k-agent); }
+.kind.check { color:var(--k-check); } .kind.call { color:var(--k-call); }
+.primary { border:0; background:var(--accent); color:#fff; border-radius:9px; padding:8px 12px; font-weight:600; cursor:pointer; display:inline-flex; gap:6px; align-items:center; }
+.secondary { border:1px solid var(--line-strong); background:var(--panel); border-radius:9px; padding:6px 11px; font-weight:550; cursor:pointer; font-size:13px; display:inline-flex; gap:6px; align-items:center; }
+.secondary[disabled] { opacity:.5; cursor:not-allowed; }
+.secondary[aria-pressed="true"] { background:var(--accent-soft); border-color:var(--accent); color:var(--accent); }
+.hint { color:var(--muted); font-size:12.5px; }
+.back-link { border:0; background:none; color:var(--muted); cursor:pointer; padding:0; font-size:13px; margin-bottom:10px; }
+
+/* Diagram */
+svg.graph { display:block; margin:0 auto; max-width:100%; height:auto; }
+svg.graph text { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+.graph .edge { fill:none; stroke:var(--route); stroke-width:1.4; }
+.graph .edge.back { stroke-dasharray:4 3.5; }
+.graph .edge.taken { stroke:color-mix(in srgb,var(--text) 55%,transparent); stroke-width:1.8; }
+.graph .elabel { font-size:11px; fill:var(--muted); font-weight:550; paint-order:stroke; stroke:var(--bg); stroke-width:4px; }
+.graph .node { cursor:pointer; }
+.graph .node rect.box { fill:var(--panel); stroke:var(--line-strong); }
+.graph .node.k-agent rect.box { stroke:color-mix(in srgb,var(--k-agent) 45%,var(--line-strong)); }
+.graph .node.k-call rect.box { stroke:color-mix(in srgb,var(--k-call) 50%,var(--line-strong)); }
+.graph .node.k-check rect.box { fill:var(--bg); stroke-dasharray:3 3; }
+.graph .node.sel rect.box { stroke:var(--accent); stroke-width:2.4; }
+.graph .node.current rect.box { stroke:var(--active); stroke-width:2; stroke-dasharray:none; }
+.graph .node.current.waiting rect.box { stroke:var(--waiting); }
+.graph .node.unvisited { opacity:.55; }
+.graph .node .eyebrow { font-size:10px; font-weight:650; letter-spacing:.06em; fill:var(--faint); }
+.graph .node .ttl { font-size:14.5px; font-weight:620; fill:var(--text); }
+.graph .node .sub { font-size:12px; fill:var(--k-call); font-weight:550; }
+.graph .badge { fill:var(--panel-2); stroke:var(--line); }
+.graph .badge-t { font-size:11px; font-weight:650; fill:var(--muted); }
+.graph .pill rect { fill:color-mix(in srgb,var(--k-start) 9%,var(--panel)); stroke:color-mix(in srgb,var(--k-start) 45%,var(--line-strong)); }
+.graph .pill text { font-size:11.5px; font-weight:650; fill:var(--k-start); }
+.graph .endp rect { fill:var(--panel-2); stroke:var(--line-strong); }
+.graph .endp.reached rect { fill:var(--finished-soft); stroke:var(--finished); }
+.graph .endp text { font-size:11.5px; font-weight:650; fill:var(--muted); }
+.graph .endp.reached text { fill:var(--finished); }
+.graph .arrow { fill:var(--route); }
+
+/* Visit view */
+.vv { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 380px; }
+.stagecol { overflow:auto; padding:14px 18px 30px; display:flex; flex-direction:column; gap:12px; }
+.why { font-size:13px; color:var(--muted); background:var(--panel); border:1px solid var(--line); border-left:3px solid var(--waiting); border-radius:8px; padding:7px 10px; }
+.why q { color:var(--text); }
+.stage { background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; position:relative; }
+.stage .cap { display:flex; gap:8px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); font-size:13px; flex-wrap:wrap; }
+.stage .cap b { font-weight:620; }
+.stage .cap .grow { flex:1; }
+.media { position:relative; display:grid; place-items:center; background:repeating-conic-gradient(#f3f4f7 0 25%, #fbfbfc 0 50%) 0 0/20px 20px; min-height:260px; }
+.media img { max-width:100%; max-height:420px; display:block; }
+.media canvas { display:block; width:100%; max-height:440px; touch-action:none; cursor:grab; }
+.overlay-btn { position:absolute; left:50%; bottom:14px; transform:translateX(-50%); white-space:nowrap; }
+.pillbtn { position:absolute; right:10px; top:10px; border:0; background:rgb(20 24 30/78%); color:#fff; padding:5px 12px; border-radius:999px; font-weight:600; font-size:12.5px; cursor:pointer; }
+.hintbar { position:absolute; left:10px; top:10px; background:rgb(255 255 255/88%); border-radius:999px; padding:3px 10px; font-size:12px; color:var(--muted); }
+.group { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:8px; padding:10px; width:100%; }
+.group figure { margin:0; background:var(--panel); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+.group img { width:100%; display:block; aspect-ratio:4/3; object-fit:contain; background:#f7f7f9; }
+.group figcaption { font-size:12px; padding:4px 8px; color:var(--muted); font-weight:550; }
+pre.report { margin:0; padding:12px 14px; font-size:12px; white-space:pre-wrap; max-height:340px; overflow:auto; width:100%; background:var(--panel); align-self:stretch; }
+.diff { margin:0; padding:10px 0; font-family:var(--mono); font-size:12px; width:100%; background:var(--panel); align-self:stretch; }
+.diff div { padding:0 14px; white-space:pre-wrap; }
+.diff .del { background:var(--finished-soft); color:var(--finished); }
+.diff .add { background:var(--blocked-soft); color:var(--blocked); }
+.diff .tag { display:inline-block; width:112px; color:var(--faint); white-space:nowrap; }
+.cmp { display:grid; grid-template-columns:1fr 1fr; gap:1px; background:var(--line); width:100%; }
+.cmp > div { background:var(--panel); position:relative; }
+.cmp .side-l { position:absolute; left:8px; top:8px; font-size:12px; font-weight:600; background:rgb(255 255 255/90%); padding:2px 8px; border-radius:999px; z-index:1; }
+.cmp img, .cmp canvas { width:100%; display:block; }
+.strip { display:flex; gap:8px; overflow-x:auto; padding-bottom:2px; }
+.strip button { border:1px solid var(--line); background:var(--panel); border-radius:10px; padding:6px 10px; cursor:pointer; text-align:left; min-width:116px; display:grid; gap:2px; }
+.strip button[aria-current="true"] { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.strip .a { font-weight:620; font-size:13px; }
+.strip .o { font-size:12px; color:var(--muted); }
+.grow { flex:1; }
+.toolbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.attcard { border:1px solid var(--line); background:var(--panel); border-radius:10px; padding:8px 10px; display:grid; gap:6px; margin-bottom:8px; }
+.attcard .top { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; }
+.attcard .top b { font-weight:600; }
+.attcard img { width:100%; border-radius:6px; background:#f7f7f9; display:block; }
+.facts { display:grid; grid-template-columns:max-content 1fr; gap:5px 12px; margin:0; font-size:13px; }
+.facts dt { color:var(--faint); }
+.facts dd { margin:0; }
+.actions { display:flex; gap:8px; flex-wrap:wrap; }
+details.tech { margin-top:18px; color:var(--muted); font-size:12.5px; }
+details.tech summary { cursor:pointer; font-weight:600; }
+details.tech dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 12px; margin:8px 0 0; }
+details.tech dt { color:var(--faint); }
+details.tech dd { margin:0; overflow-wrap:anywhere; }
+.unavail { display:grid; place-items:center; gap:4px; text-align:center; padding:36px 20px; color:var(--muted); font-size:13px; width:100%; background:var(--panel-2); }
+.unavail b { color:var(--text); }
+.unavail.amber { background:var(--waiting-soft); }
+.unavail.amber b { color:var(--waiting); }
+.filecard { display:flex; gap:12px; align-items:center; padding:14px; width:100%; background:var(--panel); }
+.filecard .ic { width:38px; height:46px; border-radius:6px; background:var(--panel-2); border:1px solid var(--line); display:grid; place-items:center; font-size:10px; font-weight:700; color:var(--muted); }
+.note-line { font-size:12.5px; color:var(--muted); padding:6px 12px; border-top:1px solid var(--line); background:var(--panel); }
+.note-line.amber { color:var(--waiting); background:var(--waiting-soft); }
+
+/* Children grid */
+.filters { display:flex; gap:6px; flex-wrap:wrap; }
+.filters button { border:1px solid var(--line); background:var(--panel); border-radius:999px; padding:3px 10px; font-size:12.5px; cursor:pointer; color:var(--muted); }
+.filters button[aria-pressed="true"] { background:var(--text); color:var(--panel); border-color:var(--text); }
+.kids { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:10px; }
+.kid { border:1px solid var(--line); background:var(--panel); border-radius:12px; overflow:hidden; cursor:pointer; display:grid; text-align:left; padding:0; }
+.kid:hover { border-color:var(--line-strong); }
+.kid.progress { border-style:dashed; border-color:var(--active); }
+.kid.progress img { opacity:.6; }
+.kid img { width:100%; aspect-ratio:4/3; object-fit:contain; background:#f7f7f9; display:block; }
+.kid .k { padding:7px 10px 9px; display:grid; gap:3px; }
+.kid .k b { font-weight:620; }
+.kid .k span { font-size:12px; color:var(--muted); }
+
+/* Phone */
+.phone .body { grid-template-columns:1fr; overflow:auto; }
+.phone .listpane { display:none; }
+.phone .workspace, .phone .vv { grid-template-columns:1fr; }
+.phone .inspector { display:none; }
+.phone .page-head { padding:10px 14px; }
+.phone .title-row h1 { font-size:16.5px; }
+.tabs { display:flex; gap:4px; padding:6px 12px; background:var(--panel); border-bottom:1px solid var(--line); }
+.tabs button { flex:1; border:0; background:transparent; padding:7px; border-radius:9px; color:var(--muted); font-weight:600; font-size:13px; cursor:pointer; }
+.tabs button[aria-selected="true"] { background:var(--accent-soft); color:var(--accent); }
+.phone .activity { padding:12px 14px 40px; }
+.phone .stagecol { overflow:visible; padding:12px 14px 30px; }
+.phone .media { min-height:0; height:340px; }
+.phone .media img { max-height:100%; }
+.phone .media canvas { height:100%; }
+.phone .cmp { grid-template-columns:1fr; }
+.sheet { position:absolute; left:0; right:0; bottom:0; max-height:72%; background:var(--panel); border-radius:16px 16px 0 0; box-shadow:0 -8px 30px rgb(0 0 0/18%); display:flex; flex-direction:column; z-index:5; }
+.sheet .bar { display:flex; justify-content:flex-end; padding:6px 8px 0; position:relative; }
+.sheet .grab { position:absolute; left:50%; top:8px; width:36px; height:4px; border-radius:2px; background:var(--line-strong); transform:translateX(-50%); }
+.sheet .sb { overflow:auto; padding:0 16px 24px; }
+.sticky-bottom { position:sticky; bottom:0; background:linear-gradient(transparent, var(--bg) 30%); padding:14px 0 4px; display:flex; gap:8px; justify-content:space-between; align-items:center; }
+
+/* State sheet */
+.sheetgrid { padding:16px; overflow:auto; display:grid; grid-template-columns:repeat(auto-fill,minmax(270px,1fr)); gap:14px; align-content:start; }
+.statecard h4 { margin:0 0 6px; font-size:13px; }
+.statecard p { margin:6px 0 0; font-size:12px; color:var(--muted); }
+.statecard .stage .media { min-height:170px; }
+.statecard .stage .media img { max-height:180px; }
+</style>
+</head>
+<body class="shownew">
+<div class="ribbon">DESIGN MOCKUP · nothing here is released · invented data · overmAInd 0.4.0 has no attachments, no visit page and no extensions</div>
+<div class="controls" id="controls"></div>
+<div class="stagewrap"><div id="frame" class="frame desktop"></div><aside id="notes"></aside></div>
+<script>
+"use strict";
+// ---------- tiny DOM helpers ----------
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "text") el.textContent = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return el;
+}
+const NS = "http://www.w3.org/2000/svg";
+function s(tag, attrs, ...kids) {
+  const el = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "text") el.textContent = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v);
+  }
+  for (const c of kids.flat(Infinity)) if (c) el.append(c);
+  return el;
+}
+const plural = (n, w) => n + " " + w + (n === 1 ? "" : "s");
+function clipIcon(n, extra) {
+  const ic = document.createElementNS(NS, "svg");
+  ic.setAttribute("viewBox", "0 0 24 24");
+  ic.innerHTML = '<path d="M21 11.5l-8.6 8.6a5 5 0 01-7.1-7.1l8.6-8.6a3.3 3.3 0 014.7 4.7l-8.6 8.6a1.7 1.7 0 01-2.4-2.4l7.9-7.9"/>';
+  return h("span", { class: "clip new" + (extra ? " " + extra : ""), title: plural(n, "attachment") }, ic, String(n));
+}
+const chip = (cls, text) => h("span", { class: "chip " + cls, text });
+
+// ---------- procedural meshes (stand-ins for GLB files) ----------
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const unit = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+function tri(L, a, b, c, col, ctr) {
+  let n = cross(sub(b, a), sub(c, a));
+  if (Math.hypot(...n) < 1e-9) return;
+  n = unit(n);
+  const cen = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
+  const o = typeof ctr === "function" ? ctr(cen) : ctr;
+  if (dot(n, sub(cen, o)) < 0) n = n.map((v) => -v);
+  L.push({ p: [a, b, c], n, col, cen });
+}
+const quad = (L, a, b, c, d, col, ctr) => { tri(L, a, b, c, col, ctr); tri(L, a, c, d, col, ctr); };
+function box(L, cx, cy, cz, sx, sy, sz, col) {
+  const x0 = cx - sx / 2, x1 = cx + sx / 2, y0 = cy - sy / 2, y1 = cy + sy / 2, z0 = cz - sz / 2, z1 = cz + sz / 2, c = [cx, cy, cz];
+  quad(L, [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], col, c);
+  quad(L, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], col, c);
+  quad(L, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], col, c);
+  quad(L, [x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0], col, c);
+  quad(L, [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], col, c);
+  quad(L, [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], col, c);
+}
+function lathe(L, prof, seg, col, cx = 0, cz = 0) {
+  const p = (r, y, a) => [cx + r * Math.cos(a), y, cz + r * Math.sin(a)];
+  const ys = prof.map((q) => q[1]); const mid = (Math.min(...ys) + Math.max(...ys)) / 2;
+  for (let i = 0; i < prof.length - 1; i++) {
+    const [r0, y0] = prof[i], [r1, y1] = prof[i + 1];
+    const flat = Math.abs(y1 - y0) < 1e-6;
+    const ctr = flat ? [cx, y0 < mid ? y0 + 1 : y0 - 1, cz] : (cen) => [cx, cen[1], cz];
+    for (let j = 0; j < seg; j++) {
+      const a0 = (j / seg) * Math.PI * 2, a1 = ((j + 1) / seg) * Math.PI * 2;
+      quad(L, p(r0, y0, a0), p(r0, y0, a1), p(r1, y1, a1), p(r1, y1, a0), col, ctr);
+    }
+  }
+}
+function lid(L, cx, cy, cz, len, r, seg, col) {
+  const p = (x, a) => [x, cy + r * Math.sin(a), cz + r * Math.cos(a)];
+  for (let j = 0; j < seg; j++) {
+    const a0 = (Math.PI * j) / seg, a1 = (Math.PI * (j + 1)) / seg;
+    quad(L, p(cx - len / 2, a0), p(cx + len / 2, a0), p(cx + len / 2, a1), p(cx - len / 2, a1), col, (cen) => [cen[0], cy, cz]);
+    for (const sgn of [-1, 1]) { const x = cx + (sgn * len) / 2; tri(L, [x, cy, cz], p(x, a0), p(x, a1), col, [cx, cy + r * 0.4, cz]); }
+  }
+}
+const WOOD = [150, 98, 56], WOOD2 = [122, 76, 40], IRON = [70, 74, 82], BRASS = [196, 158, 64], GLOW = [255, 214, 120];
+function buildMesh(key) {
+  const [item, v] = key.split(":"); const k = +v || 3; const L = [];
+  if (item === "chest") {
+    box(L, 0, 0.35, 0, 1.6, 0.7, 0.95, WOOD);
+    if (k === 1) box(L, 0, 0.8, 0, 1.64, 0.2, 0.99, WOOD2);
+    else lid(L, 0, 0.7, 0, 1.62, 0.48, 12, WOOD2);
+    if (k >= 3) {
+      for (const x of [-0.5, 0.5]) { box(L, x, 0.35, 0, 0.11, 0.72, 0.99, IRON); lid(L, x, 0.7, 0, 0.11, 0.5, 12, IRON); }
+      box(L, 0, 0.62, 0.5, 0.22, 0.26, 0.06, BRASS);
+    }
+  } else if (item === "crate") {
+    box(L, 0, 0.5, 0, 1, 1, 1, WOOD);
+    for (const x of [-0.46, 0.46]) for (const z of [-0.46, 0.46]) box(L, x, 0.5, z, 0.12, 1.02, 0.12, WOOD2);
+  } else if (item === "barrel") {
+    const squat = k === 1 ? 0.75 : 1;
+    lathe(L, [[0, 0], [0.42, 0], [0.52, 0.5 * squat], [0.42, 1.0 * squat], [0, 1.0 * squat]], 16, WOOD);
+    for (const y of [0.13, 0.82]) lathe(L, [[0, y * squat], [0.5, y * squat], [0.5, (y + 0.07) * squat], [0, (y + 0.07) * squat]], 16, IRON);
+  } else if (item === "lantern") {
+    lathe(L, [[0, 0], [0.32, 0], [0.32, 0.1], [0, 0.1]], 8, IRON);
+    lathe(L, [[0, 0.1], [0.24, 0.1], [0.24, 0.72], [0, 0.72]], 8, k === 1 ? [210, 200, 170] : GLOW);
+    lathe(L, [[0, 0.72], [0.34, 0.72], [0.1, 0.98], [0, 0.98]], 8, IRON);
+  } else if (item === "stool") {
+    lathe(L, [[0, 0.62], [0.46, 0.62], [0.46, 0.72], [0, 0.72]], 16, WOOD2);
+    for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2; box(L, Math.cos(a) * 0.3, 0.31, Math.sin(a) * 0.3, 0.09, 0.62, 0.09, WOOD); }
+  } else {
+    lathe(L, [[0, 0], [0.34, 0], [0.46, 0.7], [0, 0.7]], 16, WOOD);
+    lathe(L, [[0, 0.6], [0.47, 0.6], [0.47, 0.66], [0, 0.66]], 16, IRON);
+  }
+  let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const t of L) for (const p of t.p) for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], p[i]); hi[i] = Math.max(hi[i], p[i]); }
+  const c = lo.map((v, i) => (v + hi[i]) / 2); const r = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2;
+  return { tris: L, c, r, floor: lo[1] };
+}
+const MESH = new Map();
+const mesh = (key) => MESH.get(key) ?? (MESH.set(key, buildMesh(key)), MESH.get(key));
+function draw(canvas, key, yaw, pitch, bg) {
+  const m = mesh(key), ctx = canvas.getContext("2d"), W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  if (bg) { ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H); }
+  const D = m.r * 3.4, F = (0.4 * Math.min(W, H) * D) / m.r;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const rot = (p) => { const x = p[0], y = p[1], z = p[2]; const x1 = x * cy + z * sy, z1 = -x * sy + z * cy; return [x1, y * cp - z1 * sp, y * sp + z1 * cp]; };
+  const view = (p) => rot([p[0] - m.c[0], p[1] - m.c[1], p[2] - m.c[2]]);
+  // floor shadow
+  const sh = view([m.c[0], m.floor, m.c[2]]);
+  ctx.fillStyle = "rgba(20,24,30,.13)"; ctx.beginPath();
+  ctx.ellipse(W / 2 + (sh[0] * F) / (D - sh[2]), H / 2 - (sh[1] * F) / (D - sh[2]), m.r * F / D * 0.95, m.r * F / D * 0.95 * Math.max(0.12, Math.abs(sp)), 0, 0, Math.PI * 2); ctx.fill();
+  const Lt = unit([-0.45, 0.75, 0.55]);
+  const list = [];
+  for (const t of m.tris) {
+    const P = t.p.map(view), n = rot(t.n), cen = view(t.cen);
+    const toCam = unit([-cen[0], -cen[1], D - cen[2]]);
+    if (dot(n, toCam) <= 0) continue;
+    const shade = 0.34 + 0.66 * Math.max(0, dot(n, Lt));
+    list.push({ P, z: cen[2], col: t.col.map((c) => Math.round(Math.min(255, c * shade))) });
+  }
+  list.sort((a, b) => a.z - b.z);
+  for (const t of list) {
+    ctx.beginPath();
+    t.P.forEach((p, i) => { const X = W / 2 + (p[0] * F) / (D - p[2]), Y = H / 2 - (p[1] * F) / (D - p[2]); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+    ctx.closePath(); const c = "rgb(" + t.col.join(",") + ")"; ctx.fillStyle = c; ctx.strokeStyle = c; ctx.lineWidth = 0.7; ctx.fill(); ctx.stroke();
+  }
+}
+const STILL = new Map();
+function still(key, yaw = -0.62, pitch = 0.38, w = 480, hgt = 360, filter) {
+  const id = [key, yaw, pitch, w, hgt, filter].join("|");
+  if (STILL.has(id)) return STILL.get(id);
+  const c = document.createElement("canvas"); c.width = w; c.height = hgt;
+  draw(c, key, yaw, pitch, filter ? "#f3ead8" : null);
+  let url = c.toDataURL("image/png");
+  if (filter) { const c2 = document.createElement("canvas"); c2.width = w; c2.height = hgt; const x = c2.getContext("2d"); x.filter = "sepia(.55) saturate(1.3) contrast(1.05)"; x.drawImage(c, 0, 0); url = c2.toDataURL("image/png"); }
+  STILL.set(id, url); return url;
+}
+function conceptChest() {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360"><rect width="480" height="360" fill="#f3ead8"/><g stroke="#3b2613" stroke-width="2.5" stroke-linejoin="round" fill-rule="evenodd">
+  <ellipse cx="240" cy="300" rx="170" ry="16" fill="#d9ccb2" stroke="none"/>
+  <path d="M90 170 h300 v125 h-300z" fill="#9c6236"/><path d="M90 170 q150 -150 300 0z" fill="#7d4c26"/>
+  <g fill="#4a4e57"><path d="M148 170 h22 v125 h-22z"/><path d="M310 170 h22 v125 h-22z"/><path d="M148 170 q11 -86 22 -96 v0 l0 96z"/><path d="M310 170 q11 -80 22 -60 l0 60z"/></g>
+  <path d="M222 160 h36 v44 h-36z" fill="#c49e40"/><circle cx="240" cy="184" r="5" fill="#3b2613"/>
+  <path d="M100 210 h280 M100 250 h280" stroke="#6d4120" stroke-width="1.5" fill="none" opacity=".6"/></g>
+  <text x="18" y="342" font-family="Georgia,serif" font-style="italic" font-size="15" fill="#6b5233">wooden chest — iron straps, rounded lid, brass lock</text></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+const concept = (item) => (item === "chest" ? conceptChest() : still(item + ":3", -0.3, 0.25, 480, 360, true));
+
+// ---------- scenario data (invented) ----------
+const ITEMS = {
+  chest: { name: "Wooden chest", attempts: 3, notes: ["The lid is flat; the concept's lid is rounded.", "Iron straps and the brass lock plate are missing.", "Shape, straps and lock match the concept from all four angles."], tris: ["3.1k", "4.6k", "6.2k"], size: ["3.4 MB", "3.9 MB", "4.1 MB"] },
+  crate: { name: "Iron-bound crate", attempts: 1, notes: ["Matches the concept."], tris: ["2.2k"], size: ["2.6 MB"] },
+  barrel: { name: "Barrel", attempts: 2, notes: ["Too squat: height is 75% of the concept's.", "Proportions and hoops match."], tris: ["5.0k", "5.0k"], size: ["3.1 MB", "3.2 MB"] },
+  lantern: { name: "Hanging lantern", attempts: 2, progress: true, notes: ["Glass panes read as opaque; the concept glows."], tris: ["1.8k", "—"], size: ["2.2 MB", "—"] },
+  stool: { name: "Three-leg stool", attempts: 1, waitingReview: true, notes: ["Agent sees a match; a person decides the leg splay."], tris: ["1.4k"], size: ["1.9 MB"] },
+  bucket: { name: "Bucket", attempts: 1, notes: ["Matches the concept."], tris: ["1.6k"], size: ["1.7 MB"] },
+};
+const CHEST_STEPS = [
+  { id: "review", title: "Review concept", kind: "agent" },
+  { id: "generate", title: "Generate mesh", kind: "agent" },
+  { id: "compare", title: "Compare with concept", kind: "agent" },
+];
+const dig = (seed) => { let x = 0; for (const ch of seed) x = (x * 31 + ch.charCodeAt(0)) >>> 0; return x.toString(16).padStart(8, "0") + "c1e7…"; };
+
+function conceptAtt(item) {
+  return { id: item + ":concept", type: "jam/concept", typeLabel: "Concept", title: ITEMS[item].name + " concept", rel: "supplied", pres: "image", fmt: "PNG", size: "1.2 MB", img: concept(item), labels: ["Supplied by a person on Dec 4", "Adopted by this visit"], record: "concepts/" + item + "@A", ext: "jam" };
+}
+function meshAtt(item, k, rel, from) {
+  const it = ITEMS[item];
+  return { id: item + ":mesh:" + k, type: "jam/model", typeLabel: "3D model", title: it.name + " mesh", rel, from, pres: "model", fmt: "GLB", size: it.size[k - 1], mesh: item + ":" + k, labels: [it.tris[k - 1] + " triangles", "2 materials", "textures 2.0 MiB"], record: "runs/" + item + "-mesh:generate@" + k, ext: "jam" };
+}
+function cmpAtt(item, k) {
+  const m = item + ":" + k;
+  return { id: item + ":cmp:" + k, type: "jam/comparison", typeLabel: "Comparison sheet", title: ITEMS[item].name + " vs concept, four angles", rel: "made", pres: "group", fmt: "5 PNG", size: "2.2 MB", note: ITEMS[item].notes[k - 1], record: "runs/" + item + "-mesh:compare@" + k, ext: "jam",
+    group: () => [{ label: "Concept", src: concept(item) }, { label: "Front", src: still(m, 0, 0.12, 240, 180) }, { label: "Left", src: still(m, Math.PI / 2, 0.12, 240, 180) }, { label: "Back", src: still(m, Math.PI, 0.12, 240, 180) }, { label: "Right", src: still(m, -Math.PI / 2, 0.12, 240, 180) }] };
+}
+function propRun(item, opts = {}) {
+  const it = ITEMS[item]; const V = []; let n = 0; const t0 = Date.parse("2026-12-06T09:12:00Z") + Object.keys(ITEMS).indexOf(item) * 7e5;
+  const stamp = (i) => new Date(t0 + i * 3.1e5);
+  const pending = opts.pending;
+  V.push({ n: ++n, step: "review", attempt: 1, outcome: pending ? null : "approved", next: pending ? null : "generate", took: "3m", owner: "claude-props", started: stamp(0),
+    waiting: pending ? { reason: "A person reviews the supplied concept in the Jam catalog.", since: "12 min ago" } : null, att: [conceptAtt(item)] });
+  if (!pending) for (let k = 1; k <= it.attempts; k++) {
+    const last = k === it.attempts;
+    const inProgress = it.progress && last;
+    const g = { n: ++n, step: "generate", attempt: k, outcome: inProgress ? null : "done", next: inProgress ? null : "compare", took: inProgress ? null : "6m", owner: "claude-props", started: stamp(n), att: inProgress ? [] : [meshAtt(item, k, "made")] };
+    V.push(g);
+    if (inProgress) break;
+    const accepted = last && !it.waitingReview;
+    V.push({ n: ++n, step: "compare", attempt: k, outcome: it.waitingReview && last ? null : accepted ? "accepted" : "regenerate", next: it.waitingReview && last ? null : accepted ? "@end" : "generate", took: it.waitingReview && last ? null : "2m", owner: "claude-props", started: stamp(n),
+      waiting: it.waitingReview && last ? { reason: "Agent found a match; a person confirms the leg splay in the Jam catalog.", since: "4 min ago" } : null,
+      att: [cmpAtt(item, k), meshAtt(item, k, "reviewed", g.n)] });
+  }
+  const lastV = V.at(-1);
+  const status = lastV.waiting ? "waiting" : lastV.outcome === "accepted" ? "finished" : "active";
+  const run = { key: "prop:" + item + (pending ? ":pending" : ""), item, title: "Concept to mesh", subject: it.name, steps: CHEST_STEPS, forward: { review: "approved", generate: "", compare: "accepted" }, loops: [{ from: "compare", to: "generate", label: "regenerate" }], endFrom: "compare", visits: V, status, ext: opts.ext !== false, crumbs: opts.crumbs || null };
+  if (opts.missing) {
+    for (const v of V) for (const a of v.att) {
+      if (a.id === "chest:mesh:1") a.state = "pruned";
+      if (a.id === "chest:cmp:2") a.state = "damaged";
+    }
+  }
+  return run;
+}
+function batchRun() {
+  const kids = Object.keys(ITEMS).map((item) => propRun(item, { crumbs: [{ label: "Make a batch of props", key: "batch" }] }));
+  return { key: "batch", title: "Make a batch of props", subject: "6 props", steps: [{ id: "each", title: "Generate each prop", kind: "call", sub: "Calls Concept to mesh × 6" }], forward: {}, loops: [], endFrom: "each",
+    visits: [{ n: 1, step: "each", attempt: 1, outcome: null, next: null, took: null, owner: null, started: new Date("2026-12-06T09:10:00Z"), att: [], children: kids }], status: "active", ext: true, kids };
+}
+const REPORT1 = `3 failed, 211 passed · viewer suite · 38 s
+
+✗ viewer › run page › loads no media until requested
+    expected 0 artifact requests, saw 2
+✗ viewer › visit route › returns focus to the visit row
+    focused <body>, expected #visit-5
+✗ cli › done › refuses a receipt staged for another project
+    exit 0, expected 2`;
+const REPORT2 = `1 failed, 213 passed · viewer suite · 37 s
+
+✗ viewer › visit route › returns focus to the visit row
+    focused <body>, expected #visit-5`;
+function testsRun() {
+  const rep = (k, text, failing) => ({ id: "tests:" + k, type: "test-report/failure-report", typeLabel: "Test report", title: plural(failing, "failing test"), rel: "made", pres: "text", fmt: "text", size: text.length + " B", text, ext: "test-report", record: "build-" + (80 + k) + "/test-report" });
+  const junit = (k) => ({ id: "junit:" + k, type: "test-report/failure-report", typeLabel: "Test report", title: "junit.xml", rel: "made", pres: "file", fmt: "XML", size: "48 KB", ext: "test-report", record: "build-" + (80 + k) + "/junit" });
+  const d = (i) => new Date(Date.parse("2026-12-06T10:00:00Z") + i * 4e5);
+  return { key: "tests", title: "Fix failing tests", subject: "viewer suite", steps: [{ id: "tests", title: "Run tests", kind: "check" }, { id: "fix", title: "Fix the failure", kind: "agent" }],
+    forward: { tests: "failed" }, loops: [{ from: "fix", to: "tests", label: "" }], endFrom: "tests", endLabel: "passed", ext: true, status: "finished",
+    visits: [
+      { n: 1, step: "tests", attempt: 1, outcome: "failed", next: "fix", took: "38s", owner: null, started: d(0), att: [rep(1, REPORT1, 3), junit(1)] },
+      { n: 2, step: "fix", attempt: 1, outcome: "done", next: "tests", took: "9m", owner: "codex-viewer", started: d(1), att: [] },
+      { n: 3, step: "tests", attempt: 2, outcome: "failed", next: "fix", took: "37s", owner: null, started: d(2), att: [rep(2, REPORT2, 1), junit(2)] },
+      { n: 4, step: "fix", attempt: 2, outcome: "done", next: "tests", took: "4m", owner: "codex-viewer", started: d(3), att: [] },
+      { n: 5, step: "tests", attempt: 3, outcome: "passed", next: "@end", took: "36s", owner: null, started: d(4), att: [] },
+    ] };
+}
+
+// ---------- state ----------
+const SCENARIOS = [
+  ["pending", "Jam · supplied concept pending review"],
+  ["jam", "Jam · reruns"],
+  ["batch", "Jam · batch of nested runs"],
+  ["nojam", "Jam not enabled"],
+  ["missing", "Missing or damaged bytes"],
+  ["tests", "Test report (no Jam)"],
+  ["states", "State sheet"],
+];
+const S = { scn: "jam", device: "desktop", page: "run", run: null, visit: null, sel: null, tab: "diagram", sheet: false, loaded: new Set(), compare: false, interact: false, filter: "all", notes: true, mark: true, yaw: -0.62, pitch: 0.38 };
+let RUNS = {};
+function setupScenario() {
+  RUNS = {};
+  const add = (r) => (RUNS[r.key] = r);
+  if (S.scn === "batch") { const b = add(batchRun()); b.kids.forEach(add); S.run = "batch"; }
+  else if (S.scn === "tests") S.run = add(testsRun()).key;
+  else if (S.scn === "pending") S.run = add(propRun("chest", { pending: true })).key;
+  else if (S.scn === "states") S.run = null;
+  else S.run = add(propRun("chest", { ext: S.scn !== "nojam", missing: S.scn === "missing" })).key;
+  // A second card in the list for context.
+  if (S.scn !== "states" && S.scn !== "tests") add(testsRun());
+  if (S.scn === "tests") add(propRun("chest", {}));
+  S.page = S.scn === "states" ? "states" : "run"; S.visit = null; S.sel = null; S.sheet = false; S.compare = false; S.interact = false; S.loaded = new Set(); S.filter = "all"; S.tab = "diagram";
+  // Land on the most telling screen for each scenario.
+  if (S.scn === "jam" || S.scn === "nojam") openVisit(S.run, 6);
+  if (S.scn === "missing") openVisit(S.run, 2);
+  if (S.scn === "tests") openVisit(S.run, 3);
+}
+const run = () => RUNS[S.run];
+const visitOf = (r, n) => r.visits.find((v) => v.n === n);
+const stepOf = (r, id) => r.steps.find((x) => x.id === id);
+const attemptsOf = (r, step) => r.visits.filter((v) => v.step === step);
+const currentVisit = (r) => r.visits.find((v) => !v.outcome);
+function openVisit(key, n) { S.run = key; S.page = "visit"; S.visit = n; S.sheet = false; S.compare = false; S.interact = false; render(); scrollTopAll(); }
+function openRun(key) { S.run = key; S.page = "run"; S.visit = null; S.sel = null; S.sheet = false; render(); scrollTopAll(); }
+function scrollTopAll() { for (const el of document.querySelectorAll("#frame .body, #frame .stagecol, #frame .inspector")) el.scrollTop = 0; }
+
+// ---------- controls & notes ----------
+function renderControls() {
+  const c = document.getElementById("controls");
+  const btn = (label, on, fn) => h("button", { type: "button", "aria-pressed": String(on), onclick: fn, text: label });
+  c.replaceChildren(
+    h("div", { class: "grp" }, h("span", { class: "lbl", text: "Scenario" }), SCENARIOS.map(([id, label]) => btn(label, S.scn === id, () => { S.scn = id; setupScenario(); render(); }))),
+    h("div", { class: "grp" }, h("span", { class: "lbl", text: "Device" }), btn("Desktop", S.device === "desktop", () => { S.device = "desktop"; S.sheet = false; render(); }), btn("Phone", S.device === "phone", () => { S.device = "phone"; render(); })),
+    h("div", { class: "grp" }, btn("Design notes", S.notes, () => { S.notes = !S.notes; render(); }), btn("Mark new UI", S.mark, () => { S.mark = !S.mark; document.body.classList.toggle("shownew", S.mark); render(); })),
+  );
+}
+function notes() {
+  const N = [];
+  const r = run();
+  if (S.page === "states") {
+    N.push("One attachment in every state a reader can meet. Grey means unavailable and nothing to fix in order to read the run. Amber means something broke.");
+    N.push("No state ever shows other bytes in place of the recorded ones, and none leaves a blank box.");
+    N.push("Tool authors would see this same sheet, filled with their own staged publication, from the proposed `overmaind viewer --try <receipt>`.");
+  } else if (S.page === "run") {
+    N.push("Level 0 of the ladder: the diagram and visit rows only count attachments (paperclip). No media loads here; this is the architecture's “no media until requested”.");
+    N.push("Select a step to reach level 1: titles, type, size and relation (Made here / Supplied / Reviewed here). Still no bytes.");
+    if (S.scn === "pending") N.push("The real demo case. The supplied concept belongs to visit #1 as Supplied, not Made. The verdict stays in Jam, so the viewer shows overmAInd's own wait and links to the review. It doesn't show a copied ‘pending’ label that would go stale.");
+    if (S.scn === "batch") N.push("A call step gets the same count. Opening its visit shows what each child returned, as a gallery.");
+    if (S.device === "phone") N.push("Phone keeps 0.4.0's Diagram and Activity tabs and its bottom sheet. Tap a step for level 1, then “Open attempt” for the full-page visit view.");
+  } else if (S.page === "visit") {
+    const v = visitOf(r, S.visit);
+    if (v.children) {
+      N.push("The parent's visit view shows each child's headline as a tile, in item order. A tile opens the visit in that child run that made it, not the child's overview.");
+      N.push("In-progress children are dashed and say “in progress”, so they never look returned. The filters count by status.");
+    } else {
+      N.push("Every visit gets an address (#/run/…/visit/n). An agent hands this link to the person after `done`.");
+      N.push("Opening the visit is the request for previews (level 2). A 3D model shows its preview still and loads the GLB only on “Rotate in 3D”, which states the size first (level 3).");
+      if (v.attempt > 1) N.push("“Why this attempt” names the visit that sent the run back, with that visit's published one-line note. The private JSON result is never shown.");
+      N.push("The attempt strip and ‹ › move between attempts of this step, not every visit of the run. Compare pairs this attempt with the previous one.");
+      if (v.att.some((a) => a.rel === "reviewed")) N.push("Compare visits publish their comparison as Made here. The mesh they inspected appears as Reviewed here, linked to the attempt that made it.");
+      if (S.scn === "nojam") N.push("With Jam not enabled (or removed), the recorded title, type label and host presentation still render. Only “Open in Jam” disappears, and Technical details says why.");
+      if (S.scn === "missing") N.push("Pruned and damaged bytes get precise unavailable states. Compare is disabled with the reason. Newer bytes from disk are never substituted.");
+      if (S.scn === "tests") N.push("A non-Jam use. The test-report extension publishes a bounded text report and file metadata. Compare is a line diff: green lines were fixed, red lines are still failing. The Fix visits have no attachments and look exactly like today's.");
+      if (S.device === "phone") N.push("Phone: the visit view is a full page. Bottom sheets are too short for a model. The 3D canvas is inert until you press Rotate, and “Done” returns scrolling to the page, so the page can't get stuck inside the canvas.");
+    }
+  }
+  const el = document.getElementById("notes");
+  el.hidden = !S.notes;
+  el.replaceChildren(h("h3", { text: "Design notes · this screen" }), h("ol", {}, N.map((t) => h("li", { text: t }))),
+    h("div", { class: "rel" }, "Released in 0.4.0: run list, diagram, visit rows, routes, waits, breadcrumbs, inspector, phone tabs and sheet. Everything outlined with a dashed yellow line is design only."));
+}
+
+// ---------- diagram ----------
+function diagram(r) {
+  const W = 400, x0 = 54, nw = 270, nh = 76, gap = 58, top = 64;
+  const ys = r.steps.map((_, i) => top + i * (nh + gap));
+  const endY = top + r.steps.length * (nh + gap) - 14;
+  const cx = x0 + nw / 2;
+  const svg = s("svg", { class: "graph", viewBox: `0 0 ${W} ${endY + 40}`, width: W, height: endY + 40, role: "img", "aria-label": "Workflow diagram" });
+  const arrow = (x, y, dir = "down") => s("path", { class: "arrow", d: dir === "down" ? `M${x - 4} ${y - 7} L${x + 4} ${y - 7} L${x} ${y}z` : `M${x + 7} ${y - 4} L${x + 7} ${y + 4} L${x} ${y}z` });
+  const visited = (id) => r.visits.some((v) => v.step === id);
+  // start
+  svg.append(s("g", { class: "pill" }, s("rect", { x: cx - 40, y: 14, width: 80, height: 24, rx: 12 }), s("text", { x: cx, y: 30, "text-anchor": "middle", text: "START" })));
+  svg.append(s("path", { class: "edge taken", d: `M${cx} 38 V${ys[0]}` }), arrow(cx, ys[0]));
+  r.steps.forEach((st, i) => {
+    if (i < r.steps.length - 1) {
+      const y1 = ys[i] + nh, y2 = ys[i + 1];
+      svg.append(s("path", { class: "edge" + (visited(r.steps[i + 1].id) ? " taken" : ""), d: `M${cx} ${y1} V${y2}` }), arrow(cx, y2));
+      const lab = r.forward[st.id]; if (lab) svg.append(s("text", { class: "elabel", x: cx + 8, y: (y1 + y2) / 2 + 4, text: lab }));
+    }
+  });
+  const ei = r.steps.findIndex((x) => x.id === r.endFrom);
+  const reached = r.status === "finished";
+  if (ei === r.steps.length - 1) {
+    svg.append(s("path", { class: "edge" + (reached ? " taken" : ""), d: `M${cx} ${ys[ei] + nh} V${endY}` }), arrow(cx, endY));
+    const lab = r.endLabel ?? r.forward[r.endFrom]; if (lab) svg.append(s("text", { class: "elabel", x: cx + 8, y: (ys[ei] + nh + endY) / 2 + 4, text: lab }));
+  } else {
+    const y = ys[ei] + nh / 2;
+    svg.append(s("path", { class: "edge" + (reached ? " taken" : ""), d: `M${x0} ${y} H${x0 - 30} V${endY + 12} H${cx - 40}` }), arrow(cx - 40, endY + 12, "left"));
+    svg.append(s("text", { class: "elabel", x: x0 - 26, y: y - 6, text: r.endLabel ?? "" }));
+  }
+  for (const lp of r.loops) {
+    const a = r.steps.findIndex((x) => x.id === lp.from), b = r.steps.findIndex((x) => x.id === lp.to);
+    const ya = ys[a] + nh / 2, yb = ys[b] + nh / 2, xr = x0 + nw;
+    const taken = r.visits.some((v) => v.step === lp.from && v.next === lp.to);
+    svg.append(s("path", { class: "edge back" + (taken ? " taken" : ""), d: `M${xr} ${ya} H${xr + 34} V${yb} H${xr + 1}` }), arrow(xr, yb, "left"));
+    if (lp.label) svg.append(s("text", { class: "elabel", x: xr + 2, y: (ya + yb) / 2 + 4, text: lp.label }));
+  }
+  svg.append(s("g", { class: "endp" + (reached ? " reached" : "") }, s("rect", { x: cx - 40, y: endY, width: 80, height: 24, rx: 12 }), s("text", { x: cx, y: endY + 16, "text-anchor": "middle", text: "END" })));
+  const cur = currentVisit(r);
+  r.steps.forEach((st, i) => {
+    const vs = attemptsOf(r, st.id), latest = vs.at(-1);
+    const isCur = cur && cur.step === st.id;
+    const g = s("g", { class: ["node", "k-" + st.kind, vs.length ? "" : "unvisited", S.sel === st.id ? "sel" : "", isCur ? "current" : "", isCur && cur.waiting ? "waiting" : ""].join(" "), tabindex: 0, role: "button", "aria-label": st.title,
+      onclick: () => { S.sel = st.id; if (S.device === "phone") S.sheet = true; render(); } });
+    g.append(s("rect", { class: "box", x: x0, y: ys[i], width: nw, height: nh, rx: 12 }));
+    g.append(s("text", { class: "eyebrow", x: x0 + 14, y: ys[i] + 20, text: st.kind === "call" ? "CALL" : st.kind === "check" ? "CHECK" : "AGENT STEP" }));
+    g.append(s("text", { class: "ttl", x: x0 + 14, y: ys[i] + 42, text: st.title }));
+    if (st.sub) g.append(s("text", { class: "sub", x: x0 + 14, y: ys[i] + 62, text: st.sub }));
+    let bx = x0 + nw - 10;
+    const badge = (text, cls) => { const w = text.length * 6.6 + 14; bx -= w; const b = s("g", { class: cls || "" }, s("rect", { class: "badge", x: bx, y: ys[i] + 9, width: w, height: 19, rx: 9.5 }), s("text", { class: "badge-t", x: bx + w / 2, y: ys[i] + 22.5, "text-anchor": "middle", text })); bx -= 5; return b; };
+    if (vs.length) g.append(badge(String(vs.length) + "×"));
+    const count = latest ? latest.att.length || (latest.children ? latest.children.filter((k) => k.status === "finished").length : 0) : 0;
+    if (count) {
+      const w = 40; bx -= w;
+      const b = s("g", { class: "new-svg" }, s("rect", { class: "badge", x: bx, y: ys[i] + 9, width: w, height: 19, rx: 9.5, style: S.mark ? "stroke:#e0b400;stroke-dasharray:3 2" : "" }));
+      const ic = s("path", { d: "M21 11.5l-8.6 8.6a5 5 0 01-7.1-7.1l8.6-8.6a3.3 3.3 0 014.7 4.7l-8.6 8.6a1.7 1.7 0 01-2.4-2.4l7.9-7.9", transform: `translate(${bx + 6} ${ys[i] + 12}) scale(.55)`, fill: "none", stroke: "#59616f", "stroke-width": 2.6, "stroke-linecap": "round" });
+      b.append(ic, s("text", { class: "badge-t", x: bx + 27, y: ys[i] + 22.5, "text-anchor": "middle", text: String(count) }));
+      g.append(b);
+    }
+    svg.append(g);
+  });
+  return svg;
+}
+
+// ---------- shared pieces ----------
+function statusChip(st) { return st === "finished" ? chip("finished", "Finished") : st === "waiting" ? chip("waiting", "Waiting") : chip("active", "Active"); }
+const stepTitle = (r, id) => (id === "@end" ? "End" : stepOf(r, id)?.title ?? id);
+const timeOf = (d) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+function relTag(rel) { return h("span", { class: "rel " + rel, text: rel === "made" ? "Made here" : rel === "supplied" ? "Supplied" : "Reviewed here" }); }
+function descLine(a, r) {
+  return h("div", { class: "desc-line new" }, relTag(a.rel), h("b", { text: a.title }), h("span", { text: a.typeLabel + " · " + a.fmt + " · " + a.size }),
+    a.rel === "reviewed" && a.from ? h("button", { class: "linkish", text: "made in attempt " + visitOf(r, a.from).attempt, onclick: (e) => { e.stopPropagation(); openVisit(r.key, a.from); } }) : null);
+}
+function visitRow(r, v, withDesc) {
+  const st = stepOf(r, v.step); const cur = !v.outcome;
+  const att = v.att.length;
+  return h("li", { class: "visit" + (cur ? " current" : "") + (cur && v.waiting ? " waiting" : ""), tabindex: 0, onclick: () => openVisit(r.key, v.n) },
+    h("span", { class: "n", text: "#" + v.n }),
+    h("div", { class: "what" }, h("b", { text: st.title }), h("span", { class: "att", text: "attempt " + v.attempt }), cur ? chip(v.waiting ? "waiting" : "active", v.waiting ? "Waiting" : "Now") : null),
+    h("div", { class: "side" }, att ? clipIcon(att) : null),
+    v.outcome ? h("div", { class: "route" }, h("span", { class: "outcome", text: v.outcome }), "→", h("span", { text: stepTitle(r, v.next) })) : h("div", { class: "route", text: v.children ? "Following called runs" : v.waiting ? v.waiting.reason : "In progress" }),
+    h("div", { class: "when", text: timeOf(v.started) + (v.took ? " · took " + v.took : "") + (v.owner ? " · " + v.owner : "") }),
+    withDesc && att ? h("div", { class: "desc" }, v.att.map((a) => descLine(a, r))) : null);
+}
+function activity(r) {
+  return [h("h2", { class: "section-label", text: "Visits · newest first" }), h("ol", { class: "visits" }, [...r.visits].reverse().map((v) => visitRow(r, v, false)))];
+}
+function stepPanel(r, id) {
+  const st = stepOf(r, id), vs = attemptsOf(r, id), latest = vs.at(-1);
+  return [
+    S.device === "desktop" ? h("button", { class: "back-link", text: "‹ Run activity", onclick: () => { S.sel = null; render(); } }) : null,
+    h("div", { class: "panel-head" }, h("div", { class: "kind " + st.kind, text: st.kind === "call" ? "Call" : st.kind === "check" ? "Check" : "Agent step" }), h("h2", { text: st.title })),
+    latest ? h("div", { class: "new", style: "display:grid;gap:8px" },
+      h("button", { class: "primary", onclick: () => openVisit(r.key, latest.n) }, "Open attempt " + latest.attempt + (vs.length > 1 ? " of " + vs.length : ""), " ›"),
+      latest.att.length ? h("div", {}, h("h3", { class: "section-label", text: "Latest attempt attached" }), latest.att.map((a) => descLine(a, r))) : h("p", { class: "hint", text: latest.children ? "Opens a gallery of what each called run returned." : "The latest attempt published nothing." })) : h("p", { class: "hint", text: "Not visited in this run." }),
+    vs.length ? [h("h3", { class: "section-label", text: "Attempts · newest first" }), h("ol", { class: "visits" }, [...vs].reverse().map((v) => visitRow(r, v, true)))] : null,
+  ];
+}
+function runHead(r) {
+  const cur = currentVisit(r);
+  return h("header", { class: "page-head" },
+    r.crumbs ? h("nav", { class: "crumbs" }, r.crumbs.map((c) => [h("a", { onclick: () => openRun(c.key), text: c.label }), h("span", { text: "›" })]), h("span", { "aria-current": "page", text: r.title + " · " + r.subject })) : null,
+    h("div", { class: "title-row" }, h("h1", { text: r.title + (r.subject ? " · " + r.subject : "") }), statusChip(r.status)),
+    h("p", { class: "meta" }, cur ? h("span", {}, "Now at ", h("b", { text: stepOf(r, cur.step).title })) : h("span", { text: "Finished" }), h("span", { text: "began " + timeOf(r.visits[0].started) }), h("a", { text: "Read the workflow" }), h("span", { class: "mono", text: "4f2a9c1e" })),
+    cur && cur.waiting ? h("p", { class: "banner" }, h("b", { text: "Waiting ·" }), cur.waiting.reason, h("span", { class: "hint", text: "since " + cur.waiting.since }),
+      r.ext ? h("button", { class: "secondary new", text: "Open review in Jam ↗" }) : null) : null);
+}
+
+// ---------- attachment rendering ----------
+const SPRITES = new Set();
+function modelCanvas(key, w, hgt) {
+  const c = h("canvas", { width: w, height: hgt, "aria-label": "3D model, drag or use arrow keys to rotate", tabindex: 0 });
+  c._key = key; SPRITES.add(c); draw(c, key, S.yaw, S.pitch);
+  let drag = null;
+  c.addEventListener("pointerdown", (e) => { if (S.device === "phone" && !S.interact) return; drag = [e.clientX, e.clientY]; c.setPointerCapture(e.pointerId); });
+  c.addEventListener("pointermove", (e) => { if (!drag) return; S.yaw += (e.clientX - drag[0]) * 0.01; S.pitch = Math.max(-0.2, Math.min(1.2, S.pitch + (e.clientY - drag[1]) * 0.006)); drag = [e.clientX, e.clientY]; redrawAll(); });
+  c.addEventListener("pointerup", () => (drag = null));
+  c.addEventListener("keydown", (e) => { if (e.key === "ArrowLeft") S.yaw -= 0.2; else if (e.key === "ArrowRight") S.yaw += 0.2; else return; e.preventDefault(); redrawAll(); });
+  return c;
+}
+function redrawAll() { for (const c of SPRITES) if (c.isConnected) draw(c, c._key, S.yaw, S.pitch); else SPRITES.delete(c); }
+function unavailable(a, kind) {
+  if (kind === "pruned") return h("div", { class: "unavail" }, h("b", { text: "Stored file no longer kept" }), h("span", { text: a.title + " · " + a.fmt + " · " + a.size }), h("span", { class: "hint", text: "Removed when older runs were pruned. Details stay below." }));
+  if (kind === "damaged") return h("div", { class: "unavail amber" }, h("b", { text: "Stored file is damaged and is not shown" }), h("span", { text: "Its bytes don't match the recorded digest." }));
+  if (kind === "oversize") return h("div", { class: "filecard" }, h("div", { class: "ic", text: a.fmt }), h("div", {}, h("b", { text: a.title }), h("div", { class: "hint", text: a.fmt + " · 180 MB · over the 50 MB preview limit" })));
+  if (kind === "offline") return h("div", { class: "unavail" }, h("b", { text: "Reconnect to load" }), h("span", { class: "hint", text: "The viewer is offline. Already-loaded previews stay." }));
+  return null;
+}
+function mediaFor(a, opts = {}) {
+  const st = opts.state || a.state;
+  const bad = unavailable(a, st);
+  if (bad) return h("div", { class: "media" }, bad);
+  if (a.pres === "image") return h("div", { class: "media" }, h("img", { src: a.img, alt: a.title }));
+  if (a.pres === "group") return h("div", { class: "media" }, h("div", { class: "group" }, a.group().map((g) => h("figure", {}, h("img", { src: g.src, alt: g.label }), h("figcaption", { text: g.label })))));
+  if (a.pres === "text") return h("div", { class: "media", style: "place-items:stretch" }, h("pre", { class: "report", text: a.text }));
+  if (a.pres === "file") return h("div", { class: "media", style: "min-height:0" }, h("div", { class: "filecard" }, h("div", { class: "ic", text: a.fmt }), h("div", {}, h("b", { text: a.title }), h("div", { class: "hint", text: a.fmt + " · " + a.size + " · no preview for this format" }))));
+  if (a.pres === "model") {
+    const loaded = S.loaded.has(a.id) || opts.forceLoaded;
+    if (!loaded) return h("div", { class: "media" }, h("img", { src: still(a.mesh), alt: a.title + ", preview still" }), h("span", { class: "hintbar", text: "Preview still" }),
+      h("button", { class: "primary overlay-btn new", onclick: () => { S.loaded.add(a.id); if (S.device === "phone") S.interact = true; render(); } }, "Rotate in 3D · " + a.size));
+    if (opts.state === "renderfail") return h("div", {}, h("div", { class: "media" }, h("img", { src: still(a.mesh), alt: a.title })), h("div", { class: "note-line amber", text: "This model couldn't be displayed: missing texture buffer. The preview still is shown instead." }));
+    const c = modelCanvas(a.mesh, 900, 560);
+    const wrap = h("div", { class: "media" }, c);
+    if (S.device === "phone") {
+      if (S.interact) wrap.append(h("button", { class: "pillbtn", text: "Done", onclick: () => { S.interact = false; render(); } }));
+      else wrap.append(h("button", { class: "secondary overlay-btn", text: "Tap to rotate", onclick: () => { S.interact = true; render(); } }));
+    } else wrap.append(h("span", { class: "hintbar", text: "Drag or ← → to rotate" }), h("button", { class: "pillbtn", text: "Reset", onclick: () => { S.yaw = -0.62; S.pitch = 0.38; redrawAll(); } }));
+    return wrap;
+  }
+}
+function headline(v) { return v.att.find((a) => a.rel === "made") ?? v.att[0]; }
+function lineDiff(a, b) {
+  const A = a.split("\n"), B = new Set(b.split("\n")), SA = new Set(A);
+  const out = [];
+  for (const l of A) if (l.startsWith("✗") || l.startsWith("    ")) out.push(B.has(l) ? ["same", l] : ["del", l]);
+  for (const l of b.split("\n")) if ((l.startsWith("✗") || l.startsWith("    ")) && !SA.has(l)) out.push(["add", l]);
+  return h("div", { class: "diff" }, h("div", {}, h("b", { text: "Before: " }), a.split("\n")[0]), h("div", {}, h("b", { text: "Now: " }), b.split("\n")[0]), h("div", { text: " " }),
+    out.map(([k, l]) => h("div", { class: k === "same" ? "" : k }, h("span", { class: "tag", text: k === "del" ? "fixed" : k === "add" ? "new failure" : "still failing" }), l)));
+}
+function compareView(r, v, prev) {
+  const a = headline(prev), b = headline(v);
+  if (a.pres === "text") return h("div", { class: "media", style: "place-items:stretch" }, lineDiff(a.text, b.text));
+  const side = (att, vis, label) => {
+    let body;
+    if (att.state) body = unavailable(att, att.state);
+    else if (att.pres === "model") body = S.loaded.has("cmp3d") ? modelCanvas(att.mesh, 600, 420) : h("img", { src: still(att.mesh), alt: att.title });
+    else if (att.pres === "group") body = h("div", { class: "group", style: "grid-template-columns:1fr 1fr" }, att.group().slice(0, 2).map((g) => h("figure", {}, h("img", { src: g.src, alt: g.label }), h("figcaption", { text: g.label }))));
+    else body = h("img", { src: att.img });
+    return h("div", {}, h("span", { class: "side-l", text: label + " · " + (vis.outcome ?? "in progress") }), body);
+  };
+  const both = a.pres === "model" && !a.state && !b.state;
+  return h("div", {}, h("div", { class: "cmp" }, side(a, prev, "Attempt " + prev.attempt), side(b, v, "Attempt " + v.attempt)),
+    both && !S.loaded.has("cmp3d") ? h("div", { style: "padding:8px 12px;border-top:1px solid var(--line)" }, h("button", { class: "secondary", onclick: () => { S.loaded.add("cmp3d"); render(); } }, "Rotate both in 3D · shared camera · " + a.size + " + " + b.size)) : null);
+}
+function stageFor(r, v) {
+  const head = headline(v);
+  const attempts = attemptsOf(r, v.step); const prev = attempts[attempts.indexOf(v) - 1];
+  const prevHead = prev && headline(prev);
+  const canCompare = prevHead && head && prevHead.type === head.type;
+  const blocked = canCompare && (prevHead.state || head.state) ? "One side's stored file is unavailable." : null;
+  if (!head) return h("div", { class: "stage" }, h("div", { class: "unavail" }, h("b", { text: v.outcome ? "This visit published nothing" : "No attachments yet" }), h("span", { class: "hint", text: "Its outcome and route are below." })));
+  return h("div", { class: "stage new" },
+    h("div", { class: "cap" }, relTag(head.rel), h("b", { text: head.title }), h("span", { class: "hint", text: head.typeLabel + " · " + head.fmt + " · " + head.size }), h("span", { class: "grow" }),
+      prev ? h("button", { class: "secondary", "aria-pressed": String(S.compare), disabled: !canCompare || blocked ? true : null, title: blocked ?? (canCompare ? "" : "The previous attempt has no attachment of this type"), onclick: () => { S.compare = !S.compare; render(); } }, S.compare ? "Comparing with attempt " + prev.attempt : "Compare with attempt " + prev.attempt) : null),
+    S.compare && canCompare && !blocked ? compareView(r, v, prev) : mediaFor(head),
+    blocked && prev ? h("div", { class: "note-line", text: "Compare unavailable: " + blocked }) : null,
+    head.note && !S.compare ? h("div", { class: "note-line" }, h("b", { text: "Note · " }), head.note) : null);
+}
+function whyLine(r, v) {
+  if (v.attempt < 2) return null;
+  // The nearest earlier visit that chose a route, skipping plain "done" hand-offs.
+  const sender = [...r.visits].reverse().find((x) => x.n < v.n && x.outcome && x.outcome !== "done");
+  if (!sender) return null;
+  const note = sender.att.find((a) => a.note)?.note;
+  return h("div", { class: "why new" }, h("b", { text: "Why this attempt · " }), h("button", { class: "linkish", text: stepTitle(r, sender.step) + " (attempt " + sender.attempt + ")", onclick: () => openVisit(r.key, sender.n) }), " reported ", h("span", { class: "outcome", text: sender.outcome }), note ? [" — ", h("q", { text: note })] : null);
+}
+function attemptStrip(r, v) {
+  const vs = attemptsOf(r, v.step);
+  if (vs.length < 2) return null;
+  return h("div", { class: "strip new", role: "list", "aria-label": "Attempts of " + stepTitle(r, v.step) }, vs.map((x) => h("button", { "aria-current": String(x === v), onclick: () => openVisit(r.key, x.n) }, h("span", { class: "a", text: "Attempt " + x.attempt }), h("span", { class: "o", text: (x.outcome ?? "in progress") + " · #" + x.n }))));
+}
+function visitHead(r, v) {
+  const vs = attemptsOf(r, v.step); const i = vs.indexOf(v);
+  return h("header", { class: "page-head" },
+    h("nav", { class: "crumbs" }, (r.crumbs || []).map((c) => [h("a", { onclick: () => openRun(c.key), text: c.label }), h("span", { text: "›" })]), h("a", { onclick: () => openRun(r.key), text: r.title + (r.subject ? " · " + r.subject : "") }), h("span", { text: "›" }), h("span", { "aria-current": "page", text: "visit #" + v.n })),
+    h("div", { class: "title-row" },
+      h("button", { class: "icon-button", "aria-label": "Previous attempt", disabled: i === 0 ? true : null, onclick: () => openVisit(r.key, vs[i - 1].n), text: "‹" }),
+      h("h1", { class: "new" }, stepTitle(r, v.step), h("span", { style: "color:var(--muted);font-weight:500", text: " · attempt " + v.attempt + (vs.length > 1 ? " of " + vs.length : "") })),
+      h("button", { class: "icon-button", "aria-label": "Next attempt", disabled: i === vs.length - 1 ? true : null, onclick: () => openVisit(r.key, vs[i + 1].n), text: "›" }),
+      v.outcome ? chip("plain", v.outcome) : chip(v.waiting ? "waiting" : "active", v.waiting ? "Waiting" : "In progress")),
+    h("p", { class: "meta" }, h("span", { class: "mono", text: "visit #" + v.n }), v.took ? h("span", { text: "took " + v.took }) : null, v.owner ? h("span", { text: v.owner }) : null, h("span", { text: "began " + timeOf(v.started) })),
+    v.waiting ? h("p", { class: "banner" }, h("b", { text: "Waiting ·" }), v.waiting.reason, r.ext ? h("button", { class: "secondary new", text: "Open review in Jam ↗" }) : null) : null);
+}
+function sideFacts(r, v) {
+  const head = headline(v);
+  const others = v.att.filter((a) => a !== head);
+  const groups = ["made", "supplied", "reviewed"].map((rel) => [rel, others.filter((a) => a.rel === rel)]).filter(([, l]) => l.length);
+  const exts = new Set(v.att.map((a) => a.ext));
+  return [
+    groups.length ? groups.map(([rel, list]) => [h("h3", { class: "section-label", text: rel === "made" ? "Also made here" : rel === "supplied" ? "Supplied to this visit" : "Reviewed here" }),
+      list.map((a) => h("div", { class: "attcard new" }, h("div", { class: "top" }, relTag(a.rel), h("b", { text: a.title })), h("span", { class: "hint", text: a.typeLabel + " · " + a.fmt + " · " + a.size }),
+        a.state ? unavailable(a, a.state) : a.pres === "model" ? h("img", { src: still(a.mesh, -0.62, 0.38, 360, 220), alt: a.title + ", preview still" }) : a.pres === "image" ? h("img", { src: a.img, alt: a.title }) : a.pres === "file" ? null : null,
+        a.from ? h("button", { class: "linkish", text: "Open attempt " + visitOf(r, a.from).attempt + " of " + stepTitle(r, visitOf(r, a.from).step) + ", which made it ›", onclick: () => openVisit(r.key, a.from) }) : null))]) : null,
+    h("h3", { class: "section-label", text: "Facts" }),
+    h("dl", { class: "facts" },
+      h("dt", { text: "Outcome" }), h("dd", {}, v.outcome ? [h("span", { class: "outcome", text: v.outcome }), " → ", stepTitle(r, v.next)] : v.waiting ? "Waiting" : "In progress"),
+      head && head.labels ? [h("dt", { text: head.typeLabel }), h("dd", { class: "new", text: head.labels.join(" · ") })] : null,
+      v.att.filter((a) => a.rel === "supplied").map((a) => [h("dt", { text: "Supplied" }), h("dd", { class: "new", text: a.labels.join(" · ") })]),
+      h("dt", { text: "Owner" }), h("dd", { text: v.owner ?? (v.children ? "follows its called runs" : "automatic check") })),
+    r.ext && [...exts].includes("jam") ? [h("h3", { class: "section-label", text: "Open elsewhere" }), h("div", { class: "actions new" }, h("button", { class: "secondary", text: v.waiting ? "Open review in Jam ↗" : "Open in Jam ↗" }), h("span", { class: "hint", text: "At this record's revision. Opens on the computer where the project is." }))] : null,
+    v.att.length ? h("details", { class: "tech new" }, h("summary", { text: "Technical details" }),
+      h("dl", {}, v.att.map((a) => [h("dt", { text: a.title }), h("dd", { class: "mono", text: a.type + " · " + a.record + " · sha256 " + dig(a.id) })]),
+        h("dt", { text: "Extension" }), h("dd", { text: [...exts].map((e) => e === "jam" ? (r.ext ? "jam · visit-results/v1 · enabled" : "jam · not enabled in this project. Recorded with visit-results/v1, so titles and previews still show. “Open in Jam” is unavailable.") : e + " · visit-results/v1 · enabled").join("; ") }))) : null,
+  ];
+}
+function childGrid(r, v) {
+  const kids = v.children;
+  const kstat = (k) => (k.status === "finished" ? "accepted" : k.status === "waiting" ? "waiting" : "progress");
+  const counts = { all: kids.length, accepted: 0, progress: 0, waiting: 0 };
+  kids.forEach((k) => counts[kstat(k)]++);
+  const shown = kids.filter((k) => S.filter === "all" || kstat(k) === S.filter);
+  const fb = (id, label) => h("button", { "aria-pressed": String(S.filter === id), onclick: () => { S.filter = id; render(); }, text: label + " " + counts[id] });
+  return h("div", { class: "new", style: "display:grid;gap:10px" },
+    h("div", { class: "toolbar" }, h("b", { text: counts.accepted + " of " + kids.length + " returned" }), h("span", { class: "grow" }), h("div", { class: "filters" }, fb("all", "All"), fb("accepted", "Accepted"), fb("progress", "In progress"), fb("waiting", "Waiting"))),
+    h("div", { class: "kids" }, shown.map((k) => {
+      const gens = attemptsOf(k, "generate").filter((x) => x.att.length);
+      const lastGen = gens.at(-1); const inprog = kstat(k) === "progress";
+      const mk = lastGen ? lastGen.att[0] : null;
+      const target = inprog ? currentVisit(k) : lastGen;
+      return h("button", { class: "kid" + (inprog ? " progress" : ""), onclick: () => openVisit(k.key, target.n) },
+        mk ? h("img", { src: still(mk.mesh, -0.62, 0.38, 320, 240), alt: k.subject + " mesh" }) : null,
+        h("div", { class: "k" }, h("b", { text: k.subject }),
+          h("span", {}, kstat(k) === "accepted" ? chip("finished", "Accepted") : kstat(k) === "waiting" ? chip("waiting", "Waiting for a person") : chip("active", "Attempt " + attemptsOf(k, "generate").length + " · in progress"), " ", plural(attemptsOf(k, "generate").length, "attempt")),
+          h("span", { text: inprog ? "Showing attempt " + lastGen.attempt + ", the latest finished one" : "Mesh from attempt " + lastGen.attempt })));
+    })));
+}
+
+// ---------- pages ----------
+function listPane() {
+  const cards = Object.values(RUNS).filter((r) => !r.crumbs).map((r) => {
+    const total = r.kids ? r.kids.reduce((n, k) => n + k.visits.reduce((m, v) => m + v.att.length, 0), 0) : r.visits.reduce((n, v) => n + v.att.length, 0);
+    const cur = currentVisit(r);
+    return h("div", { class: "card" + (r.key === S.run || (run()?.crumbs && r.key === "batch") ? " on" : ""), onclick: () => openRun(r.key) },
+      h("div", { class: "row" }, h("span", { class: "title", text: r.title + " · " + r.subject }), statusChip(r.status)),
+      h("div", { class: "now" }, cur ? ["Now at ", h("b", { text: stepOf(r, cur.step).title })] : "Finished"),
+      h("div", { class: "meta" }, h("span", { text: "updated 3 min ago" }), total ? clipIcon(total) : null));
+  });
+  return h("aside", { class: "listpane" }, h("div", { class: "segmented" }, h("span", { text: "Workflows" }), h("span", { class: "on", text: "Runs" })), cards);
+}
+function runPage(r) {
+  if (S.device === "desktop") {
+    const insp = S.sel ? stepPanel(r, S.sel) : activity(r);
+    return h("div", { class: "detail" }, runHead(r), h("div", { class: "workspace" }, h("section", { class: "board" }, diagram(r)), h("aside", { class: "inspector" }, insp)));
+  }
+  const tabs = h("div", { class: "tabs" }, [["diagram", "Diagram"], ["activity", "Activity"]].map(([id, l]) => h("button", { "aria-selected": String(S.tab === id), onclick: () => { S.tab = id; render(); }, text: l })));
+  return h("div", { class: "detail" }, runHead(r), tabs, S.tab === "diagram" ? h("section", { class: "board", style: "overflow:visible" }, diagram(r)) : h("section", { class: "activity" }, activity(r)));
+}
+function visitPage(r, v) {
+  const main = v.children ? [h("div", { class: "why new", style: "border-left-color:var(--k-call)" }, "Each tile is what a called run made. It opens the visit that made it."), childGrid(r, v)] : [whyLine(r, v), stageFor(r, v), attemptStrip(r, v)];
+  if (S.device === "desktop") return h("div", { class: "detail" }, visitHead(r, v), h("div", { class: "vv" }, h("section", { class: "stagecol" }, main), h("aside", { class: "inspector" }, h("button", { class: "back-link", text: "‹ Back to diagram", onclick: () => { openRun(r.key); S.sel = v.step; render(); } }), sideFacts(r, v))));
+  return h("div", { class: "detail" }, visitHead(r, v), h("section", { class: "stagecol" }, main, sideFacts(r, v)));
+}
+function statesPage() {
+  const base = meshAtt("chest", 3, "made");
+  const img = conceptAtt("chest");
+  const card = (title, body, p) => h("div", { class: "statecard" }, h("h4", { text: title }), h("div", { class: "stage" }, h("div", { class: "cap" }, relTag(body.rel ?? "made"), h("b", { text: body.att.title }), h("span", { class: "hint", text: body.att.typeLabel + " · " + body.att.fmt })), body.el, body.after || null), h("p", { text: p }));
+  const S0 = S.loaded; S.loaded = new Set();
+  const out = h("div", { class: "sheetgrid" },
+    card("Ready · image", { att: img, rel: "supplied", el: mediaFor(img) }, "Loads when the visit opens (level 2)."),
+    card("Ready · model, not yet loaded", { att: base, el: mediaFor(base) }, "Preview still first. The GLB loads only after the press, and the button states its size."),
+    card("Jam not enabled or removed", { att: base, el: mediaFor(base), after: h("div", { class: "note-line", text: "“Open in Jam” is unavailable: the Jam extension isn't enabled here. Shown in Technical details." }) }, "The recorded title, type label and host presentation still render. Nothing to fix in order to read."),
+    card("Tool not reachable from this device", { att: base, el: mediaFor(base), after: h("div", { class: "note-line", text: "“Open in Jam” is omitted: no Jam address is reachable from this device." }) }, "For a phone through a proxy without a reachable tool origin."),
+    card("Stored file pruned", { att: base, el: mediaFor(base, { state: "pruned" }) }, "The description stays. Compare is disabled with this reason."),
+    card("Stored file damaged", { att: base, el: mediaFor(base, { state: "damaged" }) }, "Amber: something broke. The rest of the visit still renders."),
+    card("Over the preview limit", { att: base, el: mediaFor(base, { state: "oversize" }) }, "A file card with the reason. “Open in Jam” stays when available."),
+    card("Model failed to render", { att: base, el: mediaFor(base, { state: "renderfail", forceLoaded: true }) }, "The still stays on screen and the failure is named under it."),
+    card("Viewer offline", { att: base, el: mediaFor(base, { state: "offline" }) }, "Uses the existing Offline indicator. Already-loaded previews stay."),
+    h("div", { class: "statecard" }, h("h4", { text: "Visit published nothing" }), h("div", { class: "stage" }, h("div", { class: "unavail" }, h("b", { text: "This visit published nothing" }), h("span", { class: "hint", text: "Its outcome and route are below." }))), h("p", { text: "Runs from before extensions, and steps that publish nothing, look exactly like 0.4.0. Their rows have no paperclip." })),
+  );
+  S.loaded = S0;
+  return h("div", { class: "detail" }, h("header", { class: "page-head" }, h("div", { class: "title-row" }, h("h1", { text: "Reader states for one attachment" })), h("p", { class: "meta", text: "Design reference. The proposed `overmaind viewer --try <receipt>` would show this sheet with a tool author's own staged publication." })), out);
+}
+function sheet(r) {
+  if (!(S.device === "phone" && S.sheet && S.sel && S.page === "run")) return null;
+  return h("aside", { class: "sheet" }, h("div", { class: "bar" }, h("div", { class: "grab" }), h("button", { class: "icon-button", "aria-label": "Close", text: "✕", onclick: () => { S.sheet = false; S.sel = null; render(); } })), h("div", { class: "sb" }, stepPanel(r, S.sel)));
+}
+function render() {
+  renderControls();
+  const f = document.getElementById("frame");
+  f.className = "frame " + S.device;
+  const r = run();
+  const top = h("header", { class: "topbar" },
+    S.device === "phone" && S.page !== "run" && S.page !== "states" ? h("button", { class: "icon-button", "aria-label": "Back", text: "‹", onclick: () => openRun(r.key) }) : null,
+    h("span", { class: "brand" }, h("span", { class: "logo" }), h("span", {}, "overm", h("b", { text: "AI" }), "nd")), S.device === "desktop" ? h("span", { class: "project", text: "the-beacon" }) : null,
+    h("span", { class: "live" }, h("i"), "Live"));
+  let page;
+  if (S.page === "states") page = statesPage();
+  else if (S.page === "visit") page = visitPage(r, visitOf(r, S.visit));
+  else page = runPage(r);
+  const body = h("div", { class: "body" }, S.device === "desktop" && S.page !== "states" ? listPane() : null, page);
+  if (S.page === "states") body.style.gridTemplateColumns = "1fr";
+  f.replaceChildren(...[top, body, sheet(r)].filter(Boolean));
+  notes();
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && S.page === "visit") { const r = run(); const v = visitOf(r, S.visit); S.sel = v.step; S.page = "run"; render(); }
+});
+setupScenario();
+render();
+</script>
+</body>
+</html>
