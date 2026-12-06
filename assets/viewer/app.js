@@ -57,6 +57,14 @@ const visitView = createVisits({
   runName: (run) => runName(run),
   stepTitle: (wf, id) => stepTitle(wf, id),
   statusOf: (run) => statusOf(run),
+  visitWork: (run, v) => visitWork(run, v),
+  runWork: (run) => runWork(run),
+  frontier: (run) => frontier(state.session, run),
+  workTime: (w) => workTime(w),
+  activityBar: () => activityBar(),
+  chosenOutcome: (wf, v) => chosenOutcome(wf, v),
+  isDecision: (wait) => isDecision(wait),
+  decisionLabel: (wait) => decisionLabel(wait),
   backToRun: (run, step, n) => backToRun(run, step, n),
   rerender: () => lightRender(false),
   thumbChanged: () => lightRender(true),
@@ -238,18 +246,91 @@ function runName(run, sess = state.session) {
 }
 const fileTitle = (file) => workflowEntry(file)?.title ?? file.split("/").pop().replace(/\.md$/, "");
 
-/** The open work in a run's subtree, deepest first: waiting, then blocked, then active. */
+// ---------- open work ----------
+//
+// What an open step needs, read only from what the run records. A claim says
+// who holds a step, not that anyone is working on it, so no state here says
+// "working" or animates as if something were computing. An approval the
+// workflow asked for, or a wait with a review link, is a decision; other
+// waits may be on anything, including other software.
+
+const WORK_RANK = { blocked: 0, decision: 1, released: 2, waiting: 3, unclaimed: 4, processing: 5, claimed: 6, automatic: 7 };
+const WORK_COUNT = { blocked: "blocked", decision: "decision requested|decisions requested", released: "released", waiting: "waiting", unclaimed: "unclaimed", processing: "processing", claimed: "claimed", automatic: "automatic" };
+
+function stepOf(sess, run, id) {
+  return sess.workflows[run.workflow]?.steps.find((x) => x.id === id) ?? null;
+}
+
+/** The workflow asked for an approval, or gave a link to decide at. */
+const isDecision = (wait) => Boolean(wait?.approval || wait?.action);
+const decisionLabel = (wait) => (wait.approval ? "Approval requested" : "Decision requested");
+
+/** The state of one open leaf visit. */
+function workOf(sess, run, v) {
+  if (v.waiting) {
+    if (isDecision(v.waiting)) return { key: "decision", label: decisionLabel(v.waiting), detail: v.waiting.reason, since: v.waiting.since, action: v.waiting.action };
+    // The agent reported an external job it confirmed is executing. That is
+    // the one wait shown as activity; it asks nothing of anyone.
+    if (v.waiting.processing) return { key: "processing", label: "Processing", detail: v.waiting.reason, since: v.waiting.since, open: true, openWord: "for " };
+    return { key: "waiting", label: "Waiting", detail: v.waiting.reason, since: v.waiting.since };
+  }
+  if (statusIn(sess, run) === "blocked") return { key: "blocked", label: "Blocked", detail: blockedText(sess.blocked), since: null };
+  if (stepOf(sess, run, v.step)?.kind === "check") return { key: "automatic", label: "Automatic check", detail: "Runs when the workflow next advances.", since: null };
+  if (v.owner) return { key: "claimed", label: "Claimed by " + v.owner, short: "Claimed", detail: v.attachmentCount ? null : "Nothing published yet.", since: v.claimedSince ?? null, sinceWord: "claimed " };
+  if (v.released) return { key: "released", label: "Released by " + v.released.from, short: "Released", detail: "No one holds this step now.", since: v.released.at, sinceWord: "released " };
+  return { key: "unclaimed", label: "Unclaimed", detail: "No agent has claimed this step.", since: v.started, open: true };
+}
+
+/** The open work in a run's subtree, deepest first, most urgent first. */
 function frontier(sess, from) {
   const out = [];
   const walk = (run) => {
     const open = openVisit(run);
     const kids = sess.runs.filter((k) => k.parent === run.id && isLive(k) && (!open || open.children.includes(k.id)));
     if (kids.length) for (const k of kids) walk(k);
-    else if (open) out.push({ run, visit: open, status: open.waiting ? "waiting" : statusIn(sess, run) === "blocked" ? "blocked" : "active" });
+    else if (open) {
+      const work = workOf(sess, run, open);
+      out.push({ run, visit: open, work, status: work.key });
+    }
   };
   if (from) walk(from);
-  const rank = { waiting: 0, blocked: 1, active: 2 };
-  return out.sort((a, b) => rank[a.status] - rank[b.status]);
+  return out.sort((a, b) => WORK_RANK[a.status] - WORK_RANK[b.status]);
+}
+
+/**
+ * One state for several open steps: the most urgent one names it, and a
+ * mixed set reads as counts ("1 decision requested · 2 claimed").
+ */
+function summarizeWork(items) {
+  if (!items.length) return null;
+  if (items.length === 1) return items[0].work;
+  const counts = new Map();
+  for (const f of items) counts.set(f.status, (counts.get(f.status) ?? 0) + 1);
+  const label = [...counts].map(([k, n]) => {
+    const [one, many] = WORK_COUNT[k].split("|");
+    return n + " " + (n > 1 && many ? many : one);
+  }).join(" · ");
+  const top = items[0].work;
+  return { key: top.key, label, detail: null, since: null, many: true };
+}
+
+/** "3m ago", "claimed 3m ago" or "open 58m" for a state. */
+function workTime(w) {
+  if (!w?.since) return null;
+  if (w.open) return h("span", { class: "w-time" }, w.openWord ?? "open ", forTime(w.since));
+  return time(w.since, w.sinceWord ?? "");
+}
+
+/** A thin indeterminate bar along a card's bottom edge; still when motion is reduced. */
+const activityBar = () => h("span", { class: "activity", "aria-hidden": "true" });
+
+const dot = (key) => h("span", { class: "now-dot w-" + key, "aria-hidden": "true" });
+
+/** The outcome is news only when the step had more than one to choose from. */
+function chosenOutcome(wf, v) {
+  if (!v.outcome) return null;
+  const step = wf?.steps.find((x) => x.id === v.step);
+  return step && step.outcomes.length > 1 ? v.outcome : null;
 }
 
 function stepTitle(wf, id) {
@@ -512,14 +593,15 @@ function renderHome() {
       continue;
     }
     const root = runIn(sess, sess.root);
-    for (const f of frontier(sess, root)) if (f.status === "waiting" || f.status === "blocked") attention.push({ kind: f.status, summary: r, sess, ...f });
+    for (const f of frontier(sess, root)) if (ATTENTION.has(f.status)) attention.push({ kind: f.status, summary: r, sess, ...f });
   }
+  attention.sort((a, b) => WORK_RANK[a.kind] - WORK_RANK[b.kind]);
   const sections = [];
   sections.push(h("div", { class: "home-head" }, h("h1", { text: $("#project").textContent || "Workflows" }), h("p", { class: "home-sub", text: homeLine(attention, live) })));
   if (state.runsError) sections.push(h("p", { class: "banner blocked", text: storageHint(state.runsError) }));
   if (attention.length)
     sections.push(section("Needs attention", h("div", { class: "attn-list" }, attention.map(attnCard)), "attention"));
-  if (live.length) sections.push(section("Running", h("div", { class: "run-grid" }, live.map(runCard))));
+  if (live.length) sections.push(section("Open runs", h("div", { class: "run-grid" }, live.map(runCard))));
   sections.push(workflowSection());
   if (done.length)
     sections.push(
@@ -528,12 +610,23 @@ function renderHome() {
   body.replaceChildren(...sections.filter(Boolean));
 }
 
+// Decisions the workflow asked for, work an agent handed back, and runs that
+// cannot advance. Waits without a review link and unclaimed steps stay on
+// their run cards: nothing says a person must act on them.
+const ATTENTION = new Set(["decision", "released", "blocked"]);
+
 function homeLine(attention, live) {
-  const waiting = attention.filter((a) => a.kind === "waiting").length;
-  const blocked = attention.filter((a) => a.kind === "blocked").length;
-  if (waiting || blocked) return [waiting ? plural(waiting, "step") + " waiting" : null, blocked ? plural(blocked, "run") + " blocked" : null].filter(Boolean).join(" · ");
-  if (live.length) return plural(live.length, "run") + " in progress.";
-  return state.runs?.length ? "Nothing is running." : "No runs yet. Start a workflow from your agent.";
+  const parts = [];
+  for (const key of ["decision", "released", "blocked"]) {
+    const n = attention.filter((a) => a.kind === key).length;
+    if (n) parts.push(key === "decision" ? plural(n, "decision") + " requested" : key === "released" ? plural(n, "step") + " released" : plural(n, "run") + " blocked");
+  }
+  if (parts.length) return parts.join(" · ");
+  if (live.length) {
+    const jobs = [...state.trees.values()].flatMap((t) => frontier(t.session, runIn(t.session, t.session.root))).filter((f) => f.status === "processing").length;
+    return plural(live.length, "open run") + (jobs ? " · " + plural(jobs, "job") + " processing" : "") + ". Nothing is asking for you.";
+  }
+  return state.runs?.length ? "No runs are open." : "No runs yet. Start a workflow from your agent.";
 }
 
 function section(title, content, cls = "") {
@@ -543,28 +636,23 @@ function section(title, content, cls = "") {
 function attnCard(a) {
   const sess = a.sess;
   const where = sess ? chain(a.run, sess).map((r) => runName(r, sess)) : [a.summary.title];
-  const title = a.run?.callTitle ?? a.visit?.title ?? a.summary.current[0]?.callTitle ?? a.summary.current[0]?.title ?? a.summary.title;
+  const title = a.visit ? (a.run.parent ? runName(a.run, sess) : a.visit.title) : a.summary.title;
   const href = a.visit ? visitHref(a.run.id, a.visit.n) : "#/run/" + a.summary.id;
   const thumb = a.visit?.thumbnail?.url ?? (sess ? latestThumb(sess, a.run)?.url : null);
-  const action = a.kind === "waiting" ? visitView.actionButton(a.visit.waiting.action) : null;
-  const reason = a.kind === "waiting" ? a.visit.waiting.reason : blockedText(sess?.blocked ?? null);
+  const w = a.work ?? { key: "blocked", label: "Blocked", detail: blockedText(sess?.blocked ?? null) };
+  const action = w.action ? visitView.actionButton(w.action) : null;
   return h(
     "article",
-    { class: "attn " + a.kind },
-    thumb ? h("a", { class: "attn-thumb", href, tabindex: "-1", "aria-hidden": "true" }, thumbImg(thumb)) : h("span", { class: "attn-icon", "aria-hidden": "true" }, icon(a.kind === "waiting" ? "hand" : "alert")),
+    { class: "attn w-" + w.key },
+    thumb ? h("a", { class: "attn-thumb", href, tabindex: "-1", "aria-hidden": "true" }, thumbImg(thumb)) : h("span", { class: "attn-icon", "aria-hidden": "true" }, icon(w.key === "decision" ? "hand" : w.key === "released" ? "release" : "alert")),
     h(
       "div",
       { class: "attn-body" },
-      h("p", { class: "where", text: where.join(" › ") }),
+      h("p", { class: "where", text: (sess && a.run.parent ? where.slice(0, -1) : where).join(" › ") }),
       h("h3", {}, h("a", { href, text: title })),
-      h("p", { class: "why", text: reason }),
+      h("p", { class: "why" }, h("b", { class: "w-label", text: w.label }), w.detail ? " · " + w.detail : ""),
     ),
-    h(
-      "div",
-      { class: "attn-act" },
-      action ?? h("a", { class: "btn", href }, h("span", { text: a.kind === "blocked" ? "See why" : "Open" }), icon("next")),
-      a.kind === "waiting" ? time(a.visit.waiting.since) : null,
-    ),
+    h("div", { class: "attn-act" }, action ?? h("a", { class: "btn", href }, h("span", { text: w.key === "blocked" ? "See why" : "Open" }), icon("next")), workTime(w)),
   );
 }
 
@@ -583,22 +671,29 @@ function runCard(r) {
   const root = sess ? runIn(sess, sess.root) : null;
   const now = sess ? frontier(sess, root) : [];
   const thumb = sess ? latestThumb(sess, root) : null;
-  const nowText = now.length
-    ? now.slice(0, 2).map((f) => f.run.callTitle ?? f.visit.title).join(", ") + (now.length > 2 ? " +" + (now.length - 2) : "")
-    : r.current.map((c) => c.callTitle ?? c.title).join(", ");
-  const st = r.status === "active" && now.some((f) => f.status === "waiting") ? "waiting" : r.status;
+  const w = summarizeWork(now);
+  const where = now.length ? [...new Set(now.map((f) => (f.run.parent ? runName(f.run, sess) : f.visit.title)))] : r.current.map((c) => c.callTitle ?? c.title);
+  const whereText = compactNames(where);
+  const key = w?.key ?? (r.status === "blocked" ? "blocked" : "unclaimed");
   return h(
     "a",
     { class: "run-card", href: "#/run/" + r.id },
-    h("span", { class: "rc-thumb" }, thumb ? thumbImg(thumb.url) : h("span", { class: "thumb ph", "aria-hidden": "true" }, icon("pulse"))),
+    h("span", { class: "rc-thumb" }, thumb ? thumbImg(thumb.url) : h("span", { class: "thumb ph", "aria-hidden": "true" }, icon("doc"))),
     h(
       "span",
       { class: "rc-body" },
-      h("span", { class: "rc-top" }, h("b", { text: r.title }), chip(st)),
-      nowText ? h("span", { class: "rc-now" }, h("span", { class: "now-dot " + st, "aria-hidden": "true" }), h("span", { text: nowText })) : null,
-      h("span", { class: "rc-meta" }, time(r.updated, "updated ")),
+      h("span", { class: "rc-top" }, h("b", { text: r.title })),
+      whereText ? h("span", { class: "rc-where", text: whereText }) : null,
+      h("span", { class: "rc-now w-" + key }, dot(key), h("span", { text: w ? w.label + (w.detail && !w.many && (key === "waiting" || key === "processing") ? " · " + w.detail : "") : STATUS_LABEL[r.status] })),
     ),
   );
+}
+
+/** "Make the variants · bronze, silver" rather than repeating the caller. */
+function compactNames(names) {
+  const prefix = names.length > 1 ? names[0].split(" · ")[0] + " · " : null;
+  const list = prefix && names.every((n) => n.startsWith(prefix)) ? names.map((n, i) => (i ? n.slice(prefix.length) : n)) : names;
+  return list.slice(0, 3).join(", ") + (list.length > 3 ? " +" + (list.length - 3) : "");
 }
 
 function earlierRow(r) {
@@ -619,7 +714,7 @@ function workflowSection() {
     return h(
       "a",
       { class: "wf-card" + (w.problem ? " invalid" : ""), href: workflowHref(w.file) },
-      h("span", { class: "wf-top" }, h("b", { text: w.title ?? w.name ?? w.file }), w.problem ? chip("blocked", "Invalid") : live ? chip("active", live + " running") : null),
+      h("span", { class: "wf-top" }, h("b", { text: w.title ?? w.name ?? w.file }), w.problem ? chip("blocked", "Invalid") : live ? h("span", { class: "wf-live", text: plural(live, "open run") }) : null),
       w.summary && !w.problem ? h("span", { class: "wf-sum", text: w.summary }) : null,
       w.problem ? h("span", { class: "wf-problem", text: w.problem }) : null,
     );
@@ -678,7 +773,7 @@ function renderWorkflow(file) {
       { class: "title-row" },
       h("h1", { text: def.title }),
       def.problems.length ? chip("blocked", "Invalid") : null,
-      live.length ? h("a", { class: "chip active link", href: "#/run/" + live[0].id, text: plural(live.length, "run") + " live" }) : null,
+      live.length ? h("a", { class: "quiet-link", href: "#/run/" + live[0].id, text: plural(live.length, "open run") }) : null,
       h("button", { type: "button", class: "icon-button head-more", "aria-label": "Workflow details and how to start", title: "Details", onclick: () => selectOverview() }, icon("info")),
     ),
     firstPara ? h("p", { class: "lede" }, inlineNodes(firstPara.c)) : null,
@@ -780,7 +875,8 @@ function renderRunHead(run, wf) {
       "div",
       { class: "title-row" },
       h("h1", { text: runName(run) }),
-      chip(status),
+      // Open work is described by the Now card; the header names only ends and problems.
+      status === "active" || status === "waiting" ? null : chip(status),
       h("span", { class: "grow" }),
       h(
         "span",
@@ -791,7 +887,7 @@ function renderRunHead(run, wf) {
     ),
     subtitle ? h("p", { class: "subtitle", text: subtitle }) : null].filter(Boolean),
   );
-  document.title = runName(run) + " · " + STATUS_LABEL[status] + " · overmAInd";
+  document.title = runName(run) + (status === "active" || status === "waiting" ? "" : " · " + STATUS_LABEL[status]) + " · overmAInd";
 }
 
 /** The focal card of a run page: where the work is and what it needs. */
@@ -814,7 +910,7 @@ function renderNow() {
         h(
           "div",
           { class: "now-body" },
-          h("p", { class: "now-state" }, h("span", { class: "now-dot " + status, "aria-hidden": "true" }), h("span", { text: status === "finished" ? "Finished" : STATUS_LABEL[status] ?? status }), last?.ended ? time(last.ended, " · ") : null),
+          h("p", { class: "now-state" }, dot(status === "finished" ? "finished" : "idle"), h("span", { text: status === "finished" ? "Finished" : STATUS_LABEL[status] ?? status }), last?.ended ? time(last.ended, " · ") : null),
           h("h2", { text: status === "finished" ? (thumb ? thumb.label : "All steps are done") : "No step is open" }),
         ),
         thumb ? h("a", { class: "btn", href: thumb.href }, h("span", { text: "Open result" }), icon("next")) : null,
@@ -823,30 +919,33 @@ function renderNow() {
     return;
   }
   const [first, ...rest] = items;
-  el.className = "now " + first.status;
+  el.className = "now w-" + first.status;
   el.replaceChildren(...[nowCard(first, run, true), rest.length ? disclose("now-more:" + run.id, "Also open · " + rest.length, h("div", { class: "now-rest" }, rest.map((f) => nowCard(f, run, false))), { cls: "now-more" }) : null].filter(Boolean));
 }
 
 function nowCard(f, focus, big) {
   const sess = state.session;
+  // A called run is named by its caller; its own step names are often generic.
   const title = f.run.id === focus.id ? f.visit.title : runName(f.run);
+  const sub = f.run.id !== focus.id && f.visit.title !== title ? f.visit.title : null;
   const href = visitHref(f.run.id, f.visit.n);
   const thumb = f.visit.thumbnail?.url ? { url: f.visit.thumbnail.url, label: f.visit.thumbnail.label } : big ? latestThumb(sess, f.run) : null;
-  const action = f.status === "waiting" ? visitView.actionButton(f.visit.waiting.action) : null;
-  const label = f.status === "waiting" ? "Waiting" : f.status === "blocked" ? "Blocked" : "In progress";
-  const why = f.status === "waiting" ? f.visit.waiting.reason : f.status === "blocked" ? blockedText(sess.blocked) : f.visit.owner ? "With " + f.visit.owner : null;
+  const w = f.work;
+  const action = w.action ? visitView.actionButton(w.action) : null;
+  const when = workTime(w);
   return h(
     "div",
-    { class: "now-card " + f.status + (big ? " big" : "") },
+    { class: "now-card w-" + w.key + (big ? " big" : "") },
     big && thumb ? h("a", { class: "now-thumb", href, tabindex: "-1", "aria-hidden": "true" }, thumbImg(thumb.url, thumb.label ?? "")) : null,
     h(
       "div",
       { class: "now-body" },
-      h("p", { class: "now-state" }, h("span", { class: "now-dot " + f.status, "aria-hidden": "true" }), h("span", { text: label }), h("span", { class: "now-time" }, " · ", f.status === "waiting" ? time(f.visit.waiting.since) : ["for ", forTime(f.visit.started)])),
-      h("h2", {}, h("a", { href, text: title })),
-      why ? h("p", { class: "now-why", text: why }) : null,
+      h("p", { class: "now-state" }, dot(w.key), h("span", { text: w.label }), when ? h("span", { class: "now-time" }, " · ", when) : null),
+      h("h2", {}, h("a", { href, text: title }), sub ? h("span", { class: "now-sub", text: " · " + sub }) : null),
+      w.detail ? h("p", { class: "now-why", text: w.detail }) : null,
     ),
     h("div", { class: "now-act" }, action, h("a", { class: action ? "btn ghost" : "btn", href }, h("span", { text: action ? "Details" : "Open" }), icon("next"))),
+    w.key === "processing" ? activityBar() : null,
   );
 }
 
@@ -865,8 +964,10 @@ function historyRows(run, wf, limit) {
     shown.map((v) => {
       const current = v === open;
       const attempt = visitView.attemptNumber(run, v);
-      const st = current ? (v.waiting ? "waiting" : statusOf(run) === "blocked" ? "blocked" : "active") : v.superseded ? "superseded" : "done";
       const kids = v.children.map(runById).filter(Boolean);
+      const w = current ? visitWork(run, v) : null;
+      const st = w ? "w-" + w.key : v.superseded ? "superseded" : "done";
+      const outcome = chosenOutcome(wf, v);
       // The title link stretches over the row; child chips sit above it.
       return h(
         "li",
@@ -878,7 +979,7 @@ function historyRows(run, wf, limit) {
           h(
             "div",
             { class: "tl-top" },
-            h("a", { class: "tl-link", href: visitHref(run.id, v.n), "aria-label": v.title + (attempt > 1 ? ", attempt " + attempt : "") + (v.outcome ? ", " + v.outcome : "") + (current ? ", " + (st === "active" ? "in progress" : st) : "") }, h("b", { text: v.title })),
+            h("a", { class: "tl-link", href: visitHref(run.id, v.n), "aria-label": v.title + (attempt > 1 ? ", attempt " + attempt : "") + (outcome ? ", " + outcome : "") + (w ? ", " + w.label : "") }, h("b", { text: v.title })),
             attempt > 1 ? h("span", { class: "tl-att", text: "×" + attempt }) : null,
             v.superseded ? h("span", { class: "tl-att", text: "replaced" }) : null,
             h("span", { class: "grow" }),
@@ -886,39 +987,44 @@ function historyRows(run, wf, limit) {
             time(v.started),
           ),
           v.ended
-            ? h("div", { class: "tl-route" }, v.outcome && v.outcome !== "done" ? h("span", { class: "outcome", text: v.outcome }) : null, h("span", { class: "arrow", text: "→ " + stepTitle(wf, v.next) }))
-            : current
-              ? h("div", { class: "tl-route is-live", text: v.waiting ? v.waiting.reason : st === "blocked" ? "Blocked" : kids.length ? childrenLine(v) : "In progress" })
+            ? h("div", { class: "tl-route" }, outcome ? h("span", { class: "tl-out", text: outcome }) : null, h("span", { class: "arrow", text: "→ " + stepTitle(wf, v.next) }))
+            : w
+              ? h("div", { class: "tl-route is-live" }, h("b", { class: "w-label", text: w.label }), w.detail && !w.many && w.key !== "blocked" ? " · " + w.detail : "")
               : null,
-          kids.length ? h("div", { class: "tl-kids" }, kids.map((k) => h("a", { class: "kid-chip " + k.status, href: "#/run/" + k.id, title: runName(k) + " · " + STATUS_LABEL[k.status] }, h("span", { class: "now-dot " + k.status, "aria-hidden": "true" }), h("span", { text: shortChildName(k, v) })))) : null,
+          // A lone child is the visit itself; only branches and items need names.
+          kids.length > 1 ? h("div", { class: "tl-kids" }, kids.map((k) => kidChip(k, v))) : null,
         ),
       );
     }),
   );
 }
 
-/**
- * Inside its calling visit, a child needs only its branch or item; a lone
- * child is named by where it is.
- */
+/** Inside its calling visit, a branch or item needs only its own name. */
 function shortChildName(kid, v) {
   const name = runName(kid);
-  if (name.startsWith(v.title + " · ")) return name.slice(v.title.length + 3);
-  if (name !== v.title) return name;
-  const deep = isLive(kid) ? frontier(state.session, kid)[0] : null;
-  return deep ? deep.visit.title : STATUS_LABEL[kid.status] ?? kid.status;
+  return name.startsWith(v.title + " · ") ? name.slice(v.title.length + 3) : name;
 }
 
-/** One line for a call or fork visit that is following its children. */
-function childrenLine(v) {
-  const kids = v.children.map(runById).filter(Boolean);
-  if (kids.length === 1 && isLive(kids[0])) {
-    const deep = frontier(state.session, kids[0])[0];
-    if (deep) return (deep.status === "waiting" ? "Waiting at " : deep.status === "blocked" ? "Blocked at " : "At ") + deep.visit.title;
-  }
-  const waiting = kids.flatMap((k) => (isLive(k) ? frontier(state.session, k) : [])).filter((f) => f.status === "waiting").length;
-  if (waiting) return plural(waiting, "step") + " waiting";
-  return kids.filter((k) => k.status === "finished").length + " of " + kids.length + " returned";
+/** The state of a child run: its open work, or how it ended. */
+function runWork(run, sess = state.session) {
+  if (!isLive(run)) return { key: run.status === "finished" ? "finished" : "idle", label: STATUS_LABEL[run.status] ?? run.status };
+  return summarizeWork(frontier(sess, run)) ?? { key: "idle", label: STATUS_LABEL[run.status] ?? run.status };
+}
+
+function kidChip(k, v) {
+  const w = runWork(k);
+  return h("a", { class: "kid-chip w-" + w.key, href: "#/run/" + k.id, title: runName(k) + " · " + w.label }, dot(w.key), h("span", { text: shortChildName(k, v) }));
+}
+
+/** An open visit's state; a call or fork visit takes its children's. */
+function visitWork(run, v, sess = state.session) {
+  const kids = v.children.map((id) => runIn(sess, id)).filter(Boolean);
+  if (!kids.length) return workOf(sess, run, v);
+  const open = kids.filter(isLive).flatMap((k) => frontier(sess, k)).sort((a, b) => WORK_RANK[a.status] - WORK_RANK[b.status]);
+  const w = summarizeWork(open) ?? workOf(sess, run, v);
+  if (kids.length < 2) return w;
+  const done = kids.filter((k) => k.status === "finished").length;
+  return { ...w, label: w.label + " · " + done + " of " + kids.length + " returned", many: true };
 }
 
 function historyBlock(run, wf, { compact }) {
@@ -1222,19 +1328,12 @@ function textLines(lines, x, y, lh, cls) {
   return lines.map((line, i) => s("text", { class: cls, x, y: y + i * lh, text: line + " " }));
 }
 
-/** One line on the current card: what it is doing or waiting for. */
+/** One line on the current card: the state of its open work. */
 function nodeStatus(run, facts) {
   const map = new Map();
   if (!run || !facts.open) return map;
-  const v = facts.open;
-  const sess = state.session;
-  const kids = v.children.map(runById).filter(Boolean);
-  let line;
-  if (v.waiting) line = "Waiting · " + v.waiting.reason;
-  else if (statusOf(run) === "blocked") line = "Blocked";
-  else if (kids.length) line = childrenLine(v);
-  else line = "In progress";
-  map.set(v.step, line);
+  const w = visitWork(run, facts.open);
+  map.set(facts.open.step, { key: w.key, text: (w.key === "waiting" || w.key === "decision" || w.key === "processing") && w.detail && !w.many ? w.label + " · " + w.detail : w.label });
   return map;
 }
 
@@ -1253,8 +1352,8 @@ function drawDiagram() {
   // Per step: the newest published thumbnail with the visit it opens.
   const thumbOf = new Map();
   for (const v of facts.visits) if (v.thumbnail?.url) thumbOf.set(v.step, v);
-  const status = nodeStatus(run, facts);
-  const waitingBelow = run ? frontier(state.session, run).some((f) => f.run !== run && f.status === "waiting") : false;
+  const current = nodeStatus(run, facts);
+  const status = new Map([...current].map(([k, v]) => [k, v.text]));
   const L = layoutWorkflow(wf, { width: Math.max(300, width - 16), compact, media: new Set(thumbOf.keys()), status });
   const runStatus = run ? statusOf(run) : null;
   const previous = (run && state.counts.get(run.id)) ?? null;
@@ -1295,6 +1394,12 @@ function drawDiagram() {
 
   const routeLayer = s("g", { class: "routes" });
   const labelLayer = s("g", { class: "labels" });
+  // A label that repeats on many routes says nothing about any one of them:
+  // name it once, and again only on the routes in focus.
+  const byText = new Map();
+  for (const e of L.edges) if (e.label) byText.set(e.label.text, [...(byText.get(e.label.text) ?? []), e]);
+  const quiet = new Set();
+  for (const list of byText.values()) if (list.length > 2) list.sort((a, b) => a.label.y - b.label.y).slice(1).forEach((e) => quiet.add(e));
   for (const e of L.edges) {
     const count = facts.edgeCounts.get(e.id) ?? 0;
     const latest = facts.latest === e.id;
@@ -1308,7 +1413,7 @@ function drawDiagram() {
     const fromTitle = isStart(e.from) ? "Start" : stepTitle(wf, e.from);
     g.append(s("title", { text: fromTitle + " → " + stepTitle(wf, e.to) + (e.outcomes.length ? " when " + e.outcomes.join(" or ") : "") + (count ? " · taken " + plural(count, "time") : "") }));
     routeLayer.append(g);
-    if (e.label) {
+    if (e.label && (!quiet.has(e) || hot || latest)) {
       const text = e.label.text + (count > 1 ? " ×" + count : "");
       labelLayer.append(s("text", { class: "route-label " + cls, x: e.label.x, y: e.label.y, "text-anchor": e.label.anchor, text }));
     }
@@ -1363,7 +1468,7 @@ function drawDiagram() {
     const step = n.step;
     const count = facts.perStep.get(step.id) ?? 0;
     const isCurrent = facts.open?.step === step.id;
-    const nodeStatusName = isCurrent ? (facts.open.waiting || waitingBelow ? "waiting" : runStatus === "blocked" ? "blocked" : "active") : "";
+    const nodeStatusName = isCurrent ? "w-" + (current.get(step.id)?.key ?? "unclaimed") : "";
     const flash = previous && count > (previous.get(step.id) ?? 0);
     const cls = ["node", "cell", "k-" + step.kind, n.role, run ? (count ? "visited" : "unvisited") : "", isCurrent ? "current " + nodeStatusName : "", sel === step.id ? "selected" : "", dim ? "dim" : "", flash ? "flash" : ""].join(" ");
     // A cell holds the step's button and, beside it, its thumbnail link, so
@@ -1385,6 +1490,8 @@ function drawDiagram() {
       s("rect", { class: "box", width: n.w, height: n.h, rx: 12 }),
       s("svg", { x: 14, y: (n.h - (n.title.length * 19 + (n.status ? n.status.length * 17 + 1 : 0))) / 2 + 1, width: 16, height: 16, viewBox: "0 0 24 24", class: "kind-icon" }, s("path", { d: iconPath(step.kind) })),
     );
+    // A confirmed external job: a light travels the card's edge.
+    if (isCurrent && current.get(step.id)?.key === "processing") g.append(s("rect", { class: "orbit", width: n.w, height: n.h, rx: 12, pathLength: 100 }));
     // Text block centred in the card: title lines, then the status line.
     const block = n.title.length * 19 + (n.status ? n.status.length * 17 + 1 : 0);
     const ty = (n.h - block) / 2 + 14;

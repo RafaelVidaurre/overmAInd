@@ -97,6 +97,7 @@ function blockedKind(session: Session): SessionDTO["blocked"] {
 
 function visitDTO(db: DatabaseSync, project: string, run: Run, visit: Visit, n: number, canAct: boolean): VisitDTO {
   const wait = currentWait(visit);
+  const transfer = !visit.ended && !visit.owner && !visit.superseded ? visit.transfers?.at(-1) : undefined;
   const url = canAct && wait?.action && allowedToolUrl(project, wait.action.url);
   const action = url && wait?.action ? { url, label: clip(wait.action.label, 80) } : undefined;
   return {
@@ -112,7 +113,9 @@ function visitDTO(db: DatabaseSync, project: string, run: Run, visit: Visit, n: 
     next: visit.ended ? (visit.next ?? null) : null,
     superseded: Boolean(visit.superseded),
     owner: ownerLabel(visit),
-    waiting: wait ? { reason: clip(wait.reason, 280), since: wait.since, action } : null,
+    claimedSince: visit.owner?.since,
+    released: transfer && !transfer.to ? { from: clip(transfer.from, 80), at: transfer.at } : undefined,
+    waiting: wait ? { reason: clip(wait.reason, 280), since: wait.since, approval: wait.kind === "approval" || undefined, processing: wait.kind === "processing" || undefined, action } : null,
     waits: visit.waits?.length ?? 0,
     checkFailures: visit.checkErrors?.length ?? 0,
     children: [...visit.children],

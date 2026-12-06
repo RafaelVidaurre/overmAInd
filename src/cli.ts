@@ -79,6 +79,9 @@ const help = `overmAInd · follow a Markdown workflow
                                    Record one result and return the next work
   wait RUN VISIT --claim KEY --reason TEXT      Record what an agent step is waiting for
     --publication RECEIPT [--relation made|supplied|reviewed]   Attach to done or wait
+    --approval                  Mark a wait as needing a person's decision
+    --processing                Report that an external job is executing
+    --clear                     End the wait and retain this visit and claim
     --action-url URL [--action-label TEXT]   Open a human action from a waiting visit
     --leave-unclaimed                  Complete and leave the next agent visit available
   history RUN                      Inspect visits, child IDs and routes
@@ -157,6 +160,9 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
     max: 2,
     flags: [
       "reason",
+      "approval",
+      "processing",
+      "clear",
       "claim",
       "publication",
       "relation",
@@ -201,6 +207,9 @@ function main() {
       note: { type: "string" },
       manifest: { type: "string" },
       "dry-run": { type: "boolean" },
+      approval: { type: "boolean" },
+      processing: { type: "boolean" },
+      clear: { type: "boolean" },
       "leave-unclaimed": { type: "boolean" },
       "action-url": { type: "string" },
       "action-label": { type: "string" },
@@ -279,6 +288,10 @@ function main() {
       "Use artifacts stage --manifest @FILE.",
     );
   const reference = publicationRef(values.publication, values.relation);
+  requireThat(!(values.processing && (values.approval || values["action-url"])),
+    "--processing cannot be combined with --approval or a human action URL.");
+  requireThat(!values.clear || !(values.reason !== undefined || values.processing || values.approval || values["action-url"] || reference),
+    "Use wait --clear alone with the visit and claim.");
   const actionUrl = values["action-url"];
   const actionLabel = values["action-label"];
   requireThat(
@@ -542,8 +555,9 @@ function main() {
                 waitFor(
                   session,
                   prior.id,
-                  values.reason ?? "",
+                  values.clear ? null : values.reason ?? "",
                   action && { url: action.url!, label: action.label },
+                  values.processing ? "processing" : values.approval ? "approval" : undefined,
                 );
                 attach(prior, reference);
                 return {

@@ -9,6 +9,10 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.7.0
+
+Install matching CLI and skills, then restart the viewer. This release adds an optional approval or processing marker to wait records. Existing waits, claims, and handoffs keep their meaning. The storage format remains 3. A 0.5.x or 0.6.x client treats a marked approval as a normal wait and can resume it. Use 0.7.0 or later to issue `wait --approval` or `wait --processing` and display those distinctions.
+
 ## Upgrading to 0.6.0
 
 Install the matching CLI and skills and restart the viewer. Releases 0.5.0, 0.5.1, and 0.6.0 share storage format 3. You can switch between those versions with existing runs and visit claims intact. For installations older than 0.5.0, follow the backup and migration instructions below.

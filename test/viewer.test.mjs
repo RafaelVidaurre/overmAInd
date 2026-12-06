@@ -349,6 +349,53 @@ test("viewer follows a live run with routes, loops and parallel children without
   const child = await getJSON(base, "/api/runs/" + children[0].id);
   assert.equal(child.body.root, plan.run);
   assert.equal(child.body.focus, children[0].id);
+
+  const review = ["wait", second.run, second.visit, "--claim=" + second.claim, "--reason", "Waiting for art direction", "--approval"];
+  assert.equal((await cli(...review)).approval, true);
+  await cli(...review);
+  const reviewTree = (await getJSON(base, "/api/runs/" + second.activeRun)).body;
+  const reviewing = reviewTree.runs.find((r) => r.id === second.activeRun).visits.at(-1);
+  assert.equal(reviewing.waiting.approval, true);
+  assert.equal(reviewing.waiting.action, undefined);
+  assert.equal(reviewing.waits, 2, "marking a wait as an approval changes it once across retries");
+
+  await assert.rejects(cli(...review, "--processing"), /cannot be combined/);
+  const processing = ["wait", second.run, second.visit, "--claim=" + second.claim, "--reason", "Rendering the preview", "--processing"];
+  assert.equal((await cli(...processing)).processing, true);
+  await cli(...processing);
+  const updated = (await getJSON(base, "/api/runs/" + second.activeRun)).body;
+  const rendering = updated.runs.find((r) => r.id === second.activeRun).visits.at(-1);
+  assert.equal(rendering.waiting.processing, true);
+  assert.equal(rendering.waiting.approval, undefined);
+  assert.equal(rendering.waits, 3);
+
+  const clearWait = ["wait", second.run, second.visit, "--claim=" + second.claim, "--clear"];
+  assert.equal((await cli(...clearWait)).status, "ready");
+  assert.equal((await cli(...clearWait)).claim, second.claim);
+  const cleared = (await getJSON(base, "/api/runs/" + second.activeRun)).body;
+  const localWork = cleared.runs.find((r) => r.id === second.activeRun).visits.at(-1);
+  assert.equal(localWork.waiting, null);
+  assert.equal(localWork.owner, "builder-2");
+  assert.equal(localWork.waits, 3);
+
+  const endpoint = "/api/runs/" + first.activeRun;
+  const currentVisit = async () => {
+    const { body: tree } = await getJSON(base, endpoint);
+    return tree.runs.find((r) => r.id === tree.focus).visits.at(-1);
+  };
+  const claimed = await currentVisit();
+  assert.ok(claimed.claimedSince);
+  assert.equal(claimed.released, undefined);
+  await cli("release", first.run, first.visit, "--claim=" + first.claim, "--note", "Private handoff details");
+  const released = await currentVisit();
+  assert.equal(released.owner, null);
+  assert.equal(released.released.from, claimed.owner);
+  assert.ok(Date.parse(released.released.at));
+  assert.equal(JSON.stringify(released).includes("Private handoff"), false);
+  await cli("resume", first.run, "--visit", first.visit, "--agent", "successor");
+  const resumed = await currentVisit();
+  assert.equal(resumed.owner, "successor");
+  assert.equal(resumed.released, undefined);
 });
 
 test("viewer binds loopback by default and rejects unexpected arguments", async (t) => {

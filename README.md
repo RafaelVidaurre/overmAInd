@@ -7,19 +7,19 @@ overmAInd is a local CLI for following workflows written in Markdown. An agent i
 With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install the current release:
 
 ```sh
-npx skills add RafaelVidaurre/overmAInd@v0.6.0
+npx skills add RafaelVidaurre/overmAInd@v0.7.0
 ```
 
 Select `overmaind-author`, `overmaind-run`, or both, and choose your agent. Then ask **“Use overmaind-author to create a draft workflow”** or **“Use overmaind-run to follow the draft workflow.”** Each skill includes the built CLI. The first invocation can fetch runtime dependencies into npm's cache. Workflows and run state belong to the project where the agent runs the command.
 
-You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.6.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
+You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.7.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
 
 ### Standalone terminal command
 
 To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.6.0/overmaind-0.6.0.tgz
+npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.7.0/overmaind-0.7.0.tgz
 overmaind --version
 ```
 
@@ -29,7 +29,7 @@ Choose a tag from the [release notes](https://github.com/RafaelVidaurre/overmAIn
 
 Each installed skill runs a release-specific CLI archive so npm caches different releases separately. Use its documented command prefix with `--version` to see the active runtime. `overmaind --version` reports the standalone executable on your PATH. Restart a running viewer after updating it, then refresh any open viewer tabs.
 
-Version 0.6.0 can resume runs created by 0.1.0 through 0.5.1, including outstanding visit claims. The first successful write or an explicit `overmaind migrate` upgrades storage to format 3. Stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
+Version 0.7.0 can resume runs created by 0.1.0 through 0.6.0, including outstanding visit claims. The first successful write or an explicit `overmaind migrate` upgrades storage to format 3. Stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
 
 ## Use it in your project
 
@@ -210,7 +210,9 @@ The integration keeps the claim in its local service, retries delivery if interr
 
 ## Live viewer
 
-Run `overmaind viewer` and open the printed URL. The home page shows outstanding reviews, active runs, and the project's workflows. A review with a linked action opens directly in the tool that requested it.
+Run `overmaind viewer` and open the printed URL. The home page shows outstanding decisions, released steps, open runs, and the project's workflows. A review with a linked action opens directly in the tool that requested it.
+
+When a step needs a person's approval, the agent can run `overmaind wait RUN VISIT --claim KEY --approval --reason TEXT`. Include an action URL when the person can make that decision in a tool. When an external tool confirms a job is executing, use `wait --processing` with its description. Use `wait --clear` when the dependency resolves and work on the same step continues. An agent that releases a step leaves it available for a successor. A claim identifies its owner until completion, release, or takeover.
 
 Open a workflow to explore its diagram before starting a run. Select an entry point for its inputs and CLI command, or select a step to inspect its instructions, outcomes, and routes. Called workflows can be opened from their call sites.
 

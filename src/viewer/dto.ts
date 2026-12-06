@@ -83,7 +83,10 @@ export interface VisitDTO {
   next: string | null;
   superseded: boolean;
   owner: string | null;
-  waiting: { reason: string; since: string; action?: { url: string; label: string } } | null;
+  claimedSince?: string;
+  /** Latest explicit release of an open, unclaimed visit. Handoff notes stay private. */
+  released?: { from: string; at: string };
+  waiting: { reason: string; since: string; approval?: true; processing?: true; action?: { url: string; label: string } } | null;
   attachmentCount: number;
   attachmentRevision?: string;
   thumbnail?: { url: string; label: string; from: { run: string; n: number } };

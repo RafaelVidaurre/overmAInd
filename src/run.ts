@@ -387,8 +387,9 @@ export const advance = (session: Session) =>
 export function waitFor(
   session: Session,
   token: string,
-  reason: string,
+  reason: string | null,
   action?: WaitAction,
+  kind?: NonNullable<Visit["waits"]>[number]["kind"],
 ) {
   const work = worklist(session).find((w) => w.visit.id === token);
   const { visit, run } = work ?? {};
@@ -401,22 +402,27 @@ export function waitFor(
     !step.call && !step.check,
     "Only an agent step can report a wait.",
   );
+  const previous = visit.waits?.at(-1);
+  if (reason === null) {
+    if (previous && !previous.until) previous.until = now();
+    return;
+  }
   requireThat(
     reason.trim(),
     "Provide --reason explaining what the visit is waiting for.",
   );
   const waits = (visit.waits ??= []);
-  const previous = waits.at(-1);
   if (
     previous?.reason === reason &&
     !previous.until &&
     previous.action?.url === action?.url &&
+    previous.kind === kind &&
     previous.action?.label === action?.label
   )
     return;
   const since = now();
   if (previous && !previous.until) previous.until = since;
-  waits.push({ since, reason, ...(action && { action }) });
+  waits.push({ since, reason, ...(action && { action }), ...(kind && { kind }) });
 }
 
 export function report(
@@ -521,6 +527,7 @@ export function view(s: Session, id = s.id, target?: string) {
     status: wait && !wait.until ? "waiting" : "ready",
     reason: wait?.until ? undefined : wait?.reason,
     ...(wait?.action && !wait.until && { action: wait.action }),
+    ...(wait?.kind && !wait.until && { [wait.kind]: true }),
     step: step.id,
     title: step.title,
     visit: visit.id,

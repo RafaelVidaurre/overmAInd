@@ -46,6 +46,8 @@ export const ICONS = {
   external: "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
   download: "M12 4v11M7 10l5 5 5-5M5 20h14",
   cube: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5",
+  clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
+  release: "M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3",
   hand: "M8 12V6.5a1.5 1.5 0 0 1 3 0V11m0-5.5V5a1.5 1.5 0 0 1 3 0v6m0-4.5a1.5 1.5 0 0 1 3 0V13a7 7 0 0 1-7 7h-.5a6 6 0 0 1-4.8-2.4L3.6 15a1.5 1.5 0 0 1 2.3-1.9L8 15",
   alert: "M12 8v5M12 16.5v.01M10.3 4.2L2.9 17a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z",
   pulse: "M3 12h4l2.5-6 5 12 2.5-6h4",
@@ -61,7 +63,7 @@ export const icon = (name, cls = "") =>
   s("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", class: "i " + cls }, s("path", { d: ICONS[name] }));
 
 export const STATUS_LABEL = {
-  active: "Active",
+  active: "Open",
   waiting: "Waiting",
   blocked: "Blocked",
   finished: "Finished",

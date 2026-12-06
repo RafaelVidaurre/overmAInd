@@ -110,6 +110,7 @@ export interface Visit {
     since: string;
     reason: string;
     action?: WaitAction;
+    kind?: "approval" | "processing";
     until?: string;
   }[];
   started: string;
