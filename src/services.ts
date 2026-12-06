@@ -31,7 +31,8 @@ export class Checks extends Context.Tag("overmaind/Checks")<
     execute: (
       argv: string[],
       inputs: Fields,
-      namedOutcomes?: string[],
+      namedOutcomes: string[] | undefined,
+      source: { run: string; visit: string },
     ) => Effect.Effect<
       { outcome: string; result: Json; publication?: PublicationRef },
       Problem
@@ -43,10 +44,11 @@ export const projectChecks = (root: string) =>
   Layer.succeed(
     Checks,
     Checks.of({
-      execute: (argv, inputs, namedOutcomes) =>
+      execute: (argv, inputs, namedOutcomes, source) =>
         attempt(() => {
           const proc = spawnSync(argv[0], argv.slice(1), {
             cwd: root,
+            env: { ...process.env, OVERMAIND_RUN_ID: source.run, OVERMAIND_VISIT_ID: source.visit },
             input: JSON.stringify(inputs),
             encoding: "utf8",
             timeout: 10000,

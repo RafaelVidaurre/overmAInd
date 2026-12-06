@@ -271,15 +271,13 @@ export function verifyPublication(db: DatabaseSync, ref?: PublicationRef) {
     );
 }
 
-export function attach(visit: Visit, ref?: PublicationRef) {
-  if (!ref) return;
+export function attach(visit: Visit, ref?: PublicationRef): boolean {
+  if (!ref) return false;
   const entries = (visit.publications ??= []);
-  if (
-    !entries.some(
-      (r) => r.receipt === ref.receipt && r.relation === ref.relation,
-    )
-  )
-    entries.push(ref);
+  if (entries.some((r) => r.receipt === ref.receipt && r.relation === ref.relation))
+    return false;
+  entries.push(ref);
+  return true;
 }
 
 export function collectPublications(db: DatabaseSync) {

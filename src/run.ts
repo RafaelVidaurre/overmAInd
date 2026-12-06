@@ -347,6 +347,7 @@ export const advance = (session: Session) =>
               step.check,
               visit.inputs,
               step.namedCheck ? step.outcomes : undefined,
+              { run: run.id, visit: visit.id },
             )
             .pipe(
               Effect.tap((r) =>

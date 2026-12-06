@@ -117,6 +117,7 @@ test("publish during a wait, finish via a callback and let the next agent acquir
   assert.equal(existsSync(path), false);
   const [a, b] = await Promise.all([stage(), stage()]);
   assert.equal(a.receipt, b.receipt);
+  assert.equal(dry.predictedReceipt, a.receipt);
   const work = await cli("start", "flow.md");
   const args = [work.run, work.visit, "--claim", work.claim];
   const pub = ["--publication", a.receipt, "--relation", "reviewed"];
@@ -267,15 +268,8 @@ test("named check attaches its own staged revision, unknown receipts leave check
   const check = (id) =>
     write(
       "check.cjs",
-      "console.log(" +
-        JSON.stringify(
-          JSON.stringify({
-            outcome: "pass",
-            result: { count: 2 },
-            publication: id,
-          }),
-        ) +
-        ")",
+      `console.log(JSON.stringify({ outcome: "pass", publication: ${JSON.stringify(id)},
+        result: { run: process.env.OVERMAIND_RUN_ID, visit: process.env.OVERMAIND_VISIT_ID } }))`,
     );
   check("f".repeat(64));
   const pending = await cli("start", "check.md");
@@ -286,7 +280,7 @@ test("named check attaches its own staged revision, unknown receipts leave check
   const [visit] = (await cli("history", pending.run)).visits;
   assert.equal(visit.checkErrors.length, 1);
   assert.deepEqual(visit.publications, [{ receipt, relation: "made" }]);
-  assert.deepEqual(visit.result, { count: 2 });
+  assert.deepEqual(visit.result, { run: pending.run, visit: visit.id });
 });
 
 test("failed format 2 upgrade rolls back attachment tables and a retry preserves the open visit and claim", async (t) => {
@@ -326,4 +320,23 @@ test("failed format 2 upgrade rolls back attachment tables and a retry preserves
   } finally {
     db.close();
   }
+});
+
+test("recover a publication on an exact ended visit without replaying it", async (t) => {
+  const { cli, stage } = fixture(t);
+  const started = await cli("start", "flow.md");
+  const { receipt } = await stage();
+  const link = (...ids) => cli("artifacts", "link", ...ids, "--publication", receipt, "--relation", "supplied");
+  await assert.rejects(link(started.run, started.visit), /completed visit/);
+  const next = await cli("done", started.run, started.visit, "--claim", started.claim);
+  await cli("done", next.run, next.visit, "--claim", next.claim);
+  const other = await cli("start", "flow.md");
+  await assert.rejects(link(other.run, started.visit), /completed visit/);
+  const before = await cli("history", started.run);
+  const results = await Promise.all([link(started.run, started.visit), link(started.run, started.visit)]);
+  assert.deepEqual(results.map(r => r.linked).sort(), [false, true]);
+  const after = await cli("history", started.run);
+  assert.deepEqual(after.visits[0].publications, [{ receipt, relation: "supplied" }]);
+  delete after.visits[0].publications;
+  assert.deepEqual(after, before);
 });

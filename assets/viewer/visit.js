@@ -3,7 +3,8 @@
 // Disclosure follows docs/design/visit-results: the run overview carries
 // counts and small thumbnails only; descriptors load when a visit or step is
 // opened; raster and text bytes load when a visit page shows them; a model's
-// GLB loads only after "Rotate in 3D". Artifact bytes are served no-store,
+// GLB loads when it is on the stage (or both sides of a compare), never for
+// side cards or the diagram. Artifact bytes are served no-store,
 // so every decoded image, text and model is kept here and reused across live
 // refreshes instead of being fetched again.
 
@@ -313,7 +314,7 @@ export function createVisits(ctx) {
   // ---------- models ----------
 
   async function fetchModel(art, e) {
-    const res = await fetch(art.url, { cache: "no-store" });
+    const res = await fetch(art.url, { cache: "no-store", signal: e.abort.signal });
     if (!res.ok) throw Object.assign(new ModelError("The stored file couldn't be loaded."), { state: await classify(art.url, res) });
     const total = Number(res.headers.get("content-length")) || art.size || 0;
     if (total > MODEL_LIMIT) throw new ModelError("The file is over the " + bytes(MODEL_LIMIT) + " interactive model limit.", "limit");
@@ -343,6 +344,19 @@ export function createVisits(ctx) {
     return buf.buffer;
   }
 
+  // Parsed models by file, so a compare or a return to the stage reuses the
+  // download instead of fetching the same no-store file again.
+  const parsedCache = new Map();
+  const PARSED_KEEP = 3;
+  async function parsedModel(art, e) {
+    const hit = parsedCache.get(art.url);
+    if (hit) return touch(parsedCache, art.url, hit);
+    const model = await parseGLB(await fetchModel(art, e));
+    touch(parsedCache, art.url, model);
+    while (parsedCache.size > PARSED_KEEP) parsedCache.delete(parsedCache.keys().next().value);
+    return model;
+  }
+
   /**
    * Load and draw one or more models into canvases sharing one orbit.
    * `arts` is one artifact, or two for compare.
@@ -351,13 +365,15 @@ export function createVisits(ctx) {
     let e = models.get(key);
     if (e && e.status !== "error" && e.status !== "offline") return e;
     const orbit = createOrbit();
-    e = { status: "loading", progress: 0, error: null, orbit, canvases: [], views: [], controls: [], parsed: [] };
+    e = { status: "loading", progress: 0, error: null, orbit, canvases: [], views: [], controls: [], parsed: [], abort: new AbortController(), size: arts.reduce((n, a) => n + (a.size ?? 0), 0) };
     models.set(key, e);
     changed();
     (async () => {
       try {
         const parsed = [];
-        for (const art of arts) parsed.push(await parseGLB(await fetchModel(art, e)));
+        for (const art of arts) parsed.push(await parsedModel(art, e));
+        // Replaced or left while it loaded: draw nothing.
+        if (models.get(key) !== e) return;
         const union = unionBounds(parsed.map((m) => m.bounds));
         for (const [i, model] of parsed.entries()) {
           const canvas = h("canvas", { class: "model-canvas", tabindex: "0", role: "img", "aria-label": arts[i].label + ", 3D model. Arrow keys rotate, plus and minus zoom, 0 resets." });
@@ -379,6 +395,7 @@ export function createVisits(ctx) {
         for (const v of e.views) v.dispose();
         e.views = [];
         e.canvases = [];
+        if (e.abort.signal.aborted || models.get(key) !== e) return;
         e.status = error?.state === "offline" || error instanceof TypeError ? "offline" : "error";
         e.state = error?.state ?? null;
         e.kind = error?.kind ?? "render";
@@ -390,10 +407,50 @@ export function createVisits(ctx) {
     return e;
   }
 
-  function disposeModels() {
-    for (const e of models.values()) for (const v of e.views ?? []) v.dispose();
-    models.clear();
+  function dropModel(key) {
+    const e = models.get(key);
+    if (!e) return;
+    e.abort?.abort();
+    for (const v of e.views ?? []) v.dispose();
+    models.delete(key);
   }
+
+  function disposeModels() {
+    for (const key of [...models.keys()]) dropModel(key);
+    parsedCache.clear();
+  }
+
+  // Models the page shows load by themselves. Each render names the ones it
+  // drew; the rest stop downloading, and only the few most recently shown keep
+  // their WebGL views so flipping back does not fetch the file again.
+  const KEEP_READY = 2;
+  let shownModels = new Set();
+  function settleModels() {
+    const idle = [...models.keys()].filter((k) => !shownModels.has(k));
+    let ready = idle.filter((k) => models.get(k).status === "ready").length;
+    for (const k of idle) {
+      const e = models.get(k);
+      if (e.status === "ready" && ready-- > KEEP_READY) dropModel(k);
+      else if (e.status !== "ready") dropModel(k);
+    }
+  }
+  /** Start the model for `key` if the page may load it now; else null. */
+  function autoModel(key, arts) {
+    shownModels.add(key);
+    const e = models.get(key);
+    if (e) return touch(models, key, e);
+    if (document.hidden || navigator.connection?.saveData) return null;
+    return startModels(key, arts);
+  }
+  // A background tab defers its model until it is looked at again.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && ui.key) changed();
+  });
+  const sizeNote = (n) => (n ? " · " + bytes(n) : "");
+  const retryModel = (key, arts) => h("button", { type: "button", class: "btn small", "data-fk": "model-retry", onclick: () => (dropModel(key), startModels(key, arts)) }, h("span", { text: "Try again" }));
+  // Save-Data asks the page not to fetch large files unprompted.
+  const loadModelButton = (key, arts, label) =>
+    h("button", { type: "button", class: "btn primary overlay-btn", "data-fk": "model-load", onclick: () => startModels(key, arts) }, icon("cube"), h("span", { text: label }), h("span", { class: "btn-sub", text: bytes(arts.reduce((n, a) => n + (a.size ?? 0), 0)) }));
 
   // ---------- run helpers ----------
 
@@ -493,23 +550,17 @@ export function createVisits(ctx) {
       return h("div", { class: "media-stack" }, still, fileCard(art, "over the " + bytes(MODEL_LIMIT) + " interactive model limit"));
     if (st) return h("div", { class: "media-stack" }, still, unavailable(art, st));
     const key = "stage|" + art.url;
-    const e = models.get(key);
+    const e = autoModel(key, [art]);
     if (!e) {
       return h(
         "div",
         { class: "media model-idle" },
         stillOrCard,
         still ? h("span", { class: "hintbar", text: "Preview still" }) : null,
-        h("button", { type: "button", class: "btn primary overlay-btn", "data-fk": "rotate", onclick: () => ((ui.interact = true), startModels(key, [art])) }, icon("cube"), h("span", { text: "Rotate in 3D" }), art.size ? h("span", { class: "btn-sub", text: bytes(art.size) }) : null),
+        document.hidden ? null : loadModelButton(key, [art], "Load 3D model"),
       );
     }
-    if (e.status === "loading")
-      return h(
-        "div",
-        { class: "media model-idle" },
-        stillOrCard,
-        h("div", { class: "model-progress overlay-btn", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(e.progress * 100)), "aria-label": "Loading model" }, progressFill(e.progress), h("span", { text: e.progress ? "Loading model · " + Math.round(e.progress * 100) + "%" : "Loading model…" })),
-      );
+    if (e.status === "loading") return h("div", { class: "media model-idle" }, stillOrCard, modelProgress(e));
     if (e.status === "offline") return h("div", { class: "media-stack" }, still, unavailable(art, "offline"));
     if (e.status === "error") {
       if (e.state === "pruned" || e.state === "damaged") return h("div", { class: "media-stack" }, still, unavailable(art, e.state));
@@ -518,10 +569,20 @@ export function createVisits(ctx) {
         { class: "media-stack" },
         still ?? stillOrCard,
         h("div", { class: "note-line amber" }, h("b", { text: "This model couldn't be displayed: " }), e.error, still ? " The preview still is shown instead." : ""),
-        h("div", { class: "note-line" }, download(art)),
+        h("div", { class: "note-line" }, e.kind !== "limit" ? retryModel(key, [art]) : null, download(art)),
       );
     }
     return modelStage(e, 0, att.title);
+  }
+
+  function modelProgress(e) {
+    const pct = Math.round(e.progress * 100);
+    return h(
+      "div",
+      { class: "model-progress overlay-btn", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct), "aria-label": "Loading 3D model" + sizeNote(e.size) },
+      progressFill(e.progress),
+      h("span", { text: "Loading 3D model" + (e.progress ? " · " + pct + "%" + (e.size ? " of " + bytes(e.size) : "") : e.size ? " · " + bytes(e.size) : "…") }),
+    );
   }
 
   // CSSOM, not a style attribute: the viewer's CSP forbids inline styles.
@@ -624,7 +685,9 @@ export function createVisits(ctx) {
     }
     if (att.pres === "model") {
       const key = "cmp|" + prevAtt.main.url + "|" + att.main.url;
-      const e = models.get(key);
+      const pair = [prevAtt.main, att.main];
+      const fits = pair.every((a) => !preState(a) && (a.size ?? 0) <= MODEL_LIMIT);
+      const e = fits ? autoModel(key, pair) : models.get(key);
       if (e?.status === "ready")
         return h("div", { class: "cmp" }, [prev, v].map((x, i) => h("div", { class: "cmp-side" }, h("span", { class: "side-l", text: label(x) }), modelStage(e, i, ""))));
       const stills = h("div", { class: "cmp" }, [[prev, prevAtt], [v, att]].map(([x, a]) => h("div", { class: "cmp-side" }, h("span", { class: "side-l", text: label(x) }), a.preview ? imageMedia(a.preview, a.title + ", preview still", "cmp:" + x.n) : h("div", { class: "no-still" }, icon("cube")))));
@@ -636,9 +699,12 @@ export function createVisits(ctx) {
           "div",
           { class: "cmp-actions" },
           e?.status === "loading"
-            ? h("span", { class: "hint", text: "Loading both models…" })
-            : h("button", { type: "button", class: "btn", onclick: () => ((ui.interact = true), startModels(key, [prevAtt.main, att.main])) }, icon("cube"), h("span", { text: "Rotate both in 3D" }), h("span", { class: "btn-sub", text: bytes((prevAtt.main.size ?? 0) + (att.main.size ?? 0)) })),
-          e?.status === "error" ? h("span", { class: "hint amber-text", text: e.error }) : null,
+            ? h("span", { class: "hint", role: "status", text: "Loading both 3D models" + (e.progress ? " · " + Math.round(e.progress * 100) + "%" + (e.size ? " of " + bytes(e.size) : "") : e.size ? " · " + bytes(e.size) : "…") })
+            : !e && fits && !document.hidden
+              ? h("button", { type: "button", class: "btn", "data-fk": "model-load", onclick: () => startModels(key, pair) }, icon("cube"), h("span", { text: "Load both 3D models" }), h("span", { class: "btn-sub", text: bytes(pair.reduce((n, a) => n + (a.size ?? 0), 0)) }))
+              : null,
+          e?.status === "error" || e?.status === "offline" ? [h("span", { class: "hint amber-text", text: e.error ?? "Reconnect to load." }), e.kind !== "limit" ? retryModel(key, pair) : null] : null,
+          !fits ? h("span", { class: "hint", text: "One of these models can't be shown in 3D here." }) : null,
         ),
       );
     }
@@ -1104,6 +1170,7 @@ export function createVisits(ctx) {
     if (sig === lastSig && mounted.main.isConnected) return;
     lastSig = sig;
     header(run, wf, v, mounted.head);
+    shownModels = new Set();
     const list = d.list ?? [];
     const staged = list.find((a) => a.id === ui.stage) ?? headlineOf(list);
     const main = [waitBanner(v), claimLine(run, v), whyLine(run, wf, v), stage(run, v, d), attemptStrip(run, v), childGrid(run, v)];
@@ -1131,6 +1198,7 @@ export function createVisits(ctx) {
     }
     mounted.main.scrollTop = top;
     mounted.side.scrollTop = sideTop;
+    settleModels();
     if (fk && !mounted.main.contains(document.activeElement) && !mounted.side.contains(document.activeElement)) (mounted.main.querySelector('[data-fk="' + fk + '"]') ?? mounted.side.querySelector('[data-fk="' + fk + '"]'))?.focus({ preventScroll: true });
     if (ui.focusStrip) {
       ui.focusStrip = false;

@@ -65,6 +65,8 @@ const help = `overmAInd · follow a Markdown workflow
   extensions list                  Inspect enabled result types
   artifacts stage --manifest @FILE [--dry-run]
                                    Validate and stage an immutable visit result
+  artifacts link RUN VISIT --publication RECEIPT --relation made|supplied|reviewed
+                                   Add a staged result to an exact completed visit
   migrate                          Upgrade this project’s run storage without advancing runs
   runs                             List local runs
   status RUN                       Inspect the last recorded state
@@ -144,7 +146,7 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
   validate: { min: 0, max: 1 },
   start: { min: 1, max: 1, flags: ["input", "agent", "start"] },
   extensions: { min: 1, max: 1 },
-  artifacts: { min: 1, max: 1, flags: ["manifest", "dry-run"] },
+  artifacts: { min: 1, max: 3, flags: ["manifest", "dry-run", "publication", "relation"] },
   runs: { min: 0, max: 0 },
   migrate: { min: 0, max: 0 },
   status: { min: 1, max: 1 },
@@ -282,11 +284,14 @@ function main() {
     );
     return;
   }
-  if (cmd === "artifacts")
-    requireThat(
-      args[0] === "stage" && values.manifest,
-      "Use artifacts stage --manifest @FILE.",
-    );
+  if (cmd === "artifacts") {
+    if (args[0] === "link")
+      requireThat(args.length === 3 && values.publication && values.relation && !values.manifest && !values["dry-run"],
+        "Use artifacts link RUN VISIT --publication RECEIPT --relation made|supplied|reviewed.");
+    else
+      requireThat(args[0] === "stage" && args.length === 1 && values.manifest && !values.publication && !values.relation,
+        "Use artifacts stage --manifest @FILE [--dry-run].");
+  }
   const reference = publicationRef(values.publication, values.relation);
   requireThat(!(values.processing && (values.approval || values["action-url"])),
     "--processing cannot be combined with --approval or a human action URL.");
@@ -414,6 +419,7 @@ function main() {
         JSON.stringify({
           valid: true,
           type: p.body.type,
+          predictedReceipt: p.receipt,
           artifactCount: p.body.artifacts.length,
         }),
       );
@@ -428,6 +434,18 @@ function main() {
   const operations = Effect.gen(function* () {
     const db = yield* Store;
     if (cmd === "artifacts") {
+      if (args[0] === "link") {
+        return yield* db.transaction(attempt(() => {
+          const [, runId, visitId] = args;
+          const session = db.get(runId);
+          const visit = session.runs[runId].visits.find((v) => v.id === visitId);
+          requireThat(visit?.ended, "Choose an exact, completed visit of this run.");
+          verifyPublication(db.db, reference);
+          const linked = attach(visit, reference);
+          if (linked) db.save(session);
+          return { run: runId, visit: visitId, publication: reference, linked };
+        }));
+      }
       const prepared = yield* Effect.tryPromise({
         try: () => preparePublication(root, manifest(values.manifest!)),
         catch: (e) =>

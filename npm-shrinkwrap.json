@@ -1,12 +1,12 @@
 {
   "name": "overmaind",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "overmaind",
-      "version": "0.7.3",
+      "version": "0.8.0",
       "dependencies": {
         "effect": "^3.22.6",
         "mdast-util-to-string": "^4.0.0",
