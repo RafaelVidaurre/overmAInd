@@ -1,6 +1,15 @@
 #!/usr/bin/env node
 import { Effect, Either, Layer } from "effect";
-import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  openSync,
+  readSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+} from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -12,6 +21,14 @@ import {
   release,
   repeat,
 } from "./ownership.js";
+import { allowedToolUrl, registry, shortText } from "./extensions.js";
+import {
+  attach,
+  preparePublication,
+  publicationRef,
+  savePublication,
+  verifyPublication,
+} from "./publications.js";
 import { storage } from "./storage-format.js";
 import { display } from "./display.js";
 import { projectRoot } from "./project.js";
@@ -45,6 +62,9 @@ const help = `overmAInd · follow a Markdown workflow
   validate [WORKFLOW]              Check definitions and references
   start WORKFLOW [--start NAME] [--input JSON]
                                    Start a local run and get the next instructions
+  extensions list                  Inspect enabled result types
+  artifacts stage --manifest @FILE [--dry-run]
+                                   Validate and stage an immutable visit result
   migrate                          Upgrade this project’s run storage without advancing runs
   runs                             List local runs
   status RUN                       Inspect the last recorded state
@@ -58,6 +78,9 @@ const help = `overmAInd · follow a Markdown workflow
   done RUN VISIT --claim KEY [--outcome NAME] [--result JSON]
                                    Record one result and return the next work
   wait RUN VISIT --claim KEY --reason TEXT      Record what an agent step is waiting for
+    --publication RECEIPT [--relation made|supplied|reviewed]   Attach to done or wait
+    --action-url URL [--action-label TEXT]   Open a human action from a waiting visit
+    --leave-unclaimed                  Complete and leave the next agent visit available
   history RUN                      Inspect visits, child IDs and routes
   cancel RUN                       End a root run and retain its history
   prune --before YYYY-MM-DD [--apply]
@@ -83,6 +106,32 @@ function json(text: string | undefined, fallback: Json): Json {
   }
 }
 
+// A producer manifest is bounded independently from the artifact bytes it names.
+function manifest(text: string): unknown {
+  const max = 256 * 1024;
+  if (text !== "-" && !text.startsWith("@")) {
+    requireThat(
+      Buffer.byteLength(text) <= max,
+      "Publication manifest exceeds 256 KiB.",
+    );
+    return JSON.parse(text);
+  }
+  const input = text === "-" ? 0 : openSync(text.slice(1), "r");
+  try {
+    const bytes = Buffer.alloc(max + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const n = readSync(input, bytes, offset, bytes.length - offset, null);
+      if (!n) break;
+      offset += n;
+    }
+    requireThat(offset <= max, "Publication manifest exceeds 256 KiB.");
+    return JSON.parse(bytes.toString("utf8", 0, offset));
+  } finally {
+    if (text !== "-") closeSync(input);
+  }
+}
+
 const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
   init: { min: 0, max: 0 },
   new: { min: 1, max: 1 },
@@ -91,6 +140,8 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
   show: { min: 1, max: 1 },
   validate: { min: 0, max: 1 },
   start: { min: 1, max: 1, flags: ["input", "agent", "start"] },
+  extensions: { min: 1, max: 1 },
+  artifacts: { min: 1, max: 1, flags: ["manifest", "dry-run"] },
   runs: { min: 0, max: 0 },
   migrate: { min: 0, max: 0 },
   status: { min: 1, max: 1 },
@@ -101,8 +152,30 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
     flags: ["agent", "visit", "claim", "takeover", "note"],
   },
   release: { min: 2, max: 2, flags: ["claim", "note"] },
-  wait: { min: 2, max: 2, flags: ["reason", "claim"] },
-  done: { min: 2, max: 2, flags: ["outcome", "result", "claim"] },
+  wait: {
+    min: 2,
+    max: 2,
+    flags: [
+      "reason",
+      "claim",
+      "publication",
+      "relation",
+      "action-url",
+      "action-label",
+    ],
+  },
+  done: {
+    min: 2,
+    max: 2,
+    flags: [
+      "outcome",
+      "result",
+      "claim",
+      "publication",
+      "relation",
+      "leave-unclaimed",
+    ],
+  },
   history: { min: 1, max: 1 },
   cancel: { min: 1, max: 1 },
   prune: { min: 0, max: 0, flags: ["before", "apply"] },
@@ -126,6 +199,13 @@ function main() {
       claim: { type: "string" },
       takeover: { type: "string" },
       note: { type: "string" },
+      manifest: { type: "string" },
+      "dry-run": { type: "boolean" },
+      "leave-unclaimed": { type: "boolean" },
+      "action-url": { type: "string" },
+      "action-label": { type: "string" },
+      publication: { type: "string" },
+      relation: { type: "string" },
       reason: { type: "string" },
       outcome: { type: "string" },
       result: { type: "string" },
@@ -181,6 +261,41 @@ function main() {
     return;
   }
   const root = projectRoot(values.project);
+  if (cmd === "extensions") {
+    requireThat(args[0] === "list", "Use extensions list.");
+    const { extensions, types, diagnostics } = registry(root);
+    console.log(
+      JSON.stringify(
+        { extensions, types: Object.fromEntries(types), diagnostics },
+        null,
+        values.json ? undefined : 2,
+      ),
+    );
+    return;
+  }
+  if (cmd === "artifacts")
+    requireThat(
+      args[0] === "stage" && values.manifest,
+      "Use artifacts stage --manifest @FILE.",
+    );
+  const reference = publicationRef(values.publication, values.relation);
+  const actionUrl = values["action-url"];
+  const actionLabel = values["action-label"];
+  requireThat(
+    actionLabel === undefined || actionUrl !== undefined,
+    "Supply --action-url with --action-label.",
+  );
+  const action =
+    actionUrl === undefined
+      ? undefined
+      : {
+          label: shortText(actionLabel ?? "Open review", "action label", 80),
+          url: allowedToolUrl(root, actionUrl),
+        };
+  requireThat(
+    !action || action.url,
+    "Action link must use a configured tool origin.",
+  );
   const lib = new Library(root);
   const fileFor = (arg: string) =>
     arg.endsWith(".md")
@@ -192,6 +307,18 @@ function main() {
     switch (cmd) {
       case "init":
         mkdirSync(dir, { recursive: true });
+        {
+          const ignore = join(root, ".overmaind", ".gitignore");
+          const contents = existsSync(ignore)
+            ? readFileSync(ignore, "utf8")
+            : "";
+          if (!contents.split(/\r?\n/).includes("/extensions.local.json"))
+            appendFileSync(
+              ignore,
+              (contents && !contents.endsWith("\n") ? "\n" : "") +
+                "/extensions.local.json\n",
+            );
+        }
         return { directory: relative(root, dir), next: "overmaind new NAME" };
       case "new": {
         const name = args[0];
@@ -268,6 +395,18 @@ function main() {
     }
   };
 
+  if (cmd === "artifacts" && values["dry-run"]) {
+    return preparePublication(root, manifest(values.manifest!)).then((p) => {
+      console.log(
+        JSON.stringify({
+          valid: true,
+          type: p.body.type,
+          artifactCount: p.body.artifacts.length,
+        }),
+      );
+    });
+  }
+
   const inspection =
     cmd === "runs" ||
     cmd === "history" ||
@@ -275,6 +414,16 @@ function main() {
     (cmd === "prune" && !values.apply);
   const operations = Effect.gen(function* () {
     const db = yield* Store;
+    if (cmd === "artifacts") {
+      const prepared = yield* Effect.tryPromise({
+        try: () => preparePublication(root, manifest(values.manifest!)),
+        catch: (e) =>
+          e instanceof Problem ? e : new Problem("INVALID", String(e)),
+      });
+      return yield* db.transaction(
+        attempt(() => savePublication(db.db, prepared)),
+      );
+    }
     if (cmd === "migrate")
       return yield* db.transaction(
         Effect.succeed({ storageFormat: storage.version }),
@@ -373,9 +522,34 @@ function main() {
               const prior = recordFor(session, args[1]);
               assertOwner(prior, values.claim);
               const key = values.claim;
+              verifyPublication(db.db, reference);
+              const run = Object.values(session.runs).find((r) =>
+                r.visits.includes(prior),
+              )!;
+              const published = () =>
+                reference && {
+                  receipt: reference.receipt,
+                  attachmentCount: new Set(
+                    prior.publications?.map((p) => p.receipt),
+                  ).size,
+                  route:
+                    "#/run/" +
+                    run.id +
+                    "/visit/" +
+                    (run.visits.indexOf(prior) + 1),
+                };
               if (cmd === "wait") {
-                waitFor(session, prior.id, values.reason ?? "");
-                return { response: acquire(session, { claim: key }) };
+                waitFor(
+                  session,
+                  prior.id,
+                  values.reason ?? "",
+                  action && { url: action.url!, label: action.label },
+                );
+                attach(prior, reference);
+                return {
+                  response: acquire(session, { claim: key }),
+                  publication: published(),
+                };
               }
               const fresh = report(
                 session,
@@ -383,9 +557,27 @@ function main() {
                 values.outcome,
                 json(values.result, {}),
               );
-              return fresh
-                ? { previous: { visit: prior, key } }
-                : { response: repeat(session, prior, key) };
+              if (!fresh) {
+                requireThat(
+                  reference?.receipt === prior.completionPublication?.receipt &&
+                    reference?.relation ===
+                      prior.completionPublication?.relation &&
+                    Boolean(values["leave-unclaimed"]) ===
+                      Boolean(prior.leftUnclaimed),
+                  "Completion retry differs from the original publication or handoff.",
+                );
+                return {
+                  response: repeat(session, prior, key),
+                  publication: published(),
+                };
+              }
+              attach(prior, reference);
+              if (reference) prior.completionPublication = reference;
+              if (values["leave-unclaimed"]) prior.leftUnclaimed = true;
+              return {
+                previous: { visit: prior, key },
+                publication: published(),
+              };
             }),
           );
           if (Either.isLeft(submitted))
@@ -397,9 +589,13 @@ function main() {
           else if (submitted.right.previous) {
             yield* advance(session);
             result = yield* attempt(() =>
-              acquire(session, {}, submitted.right.previous),
+              values["leave-unclaimed"]
+                ? view(session)
+                : acquire(session, {}, submitted.right.previous),
             );
           } else result = submitted.right.response;
+          if (Either.isRight(submitted) && submitted.right.publication)
+            result = { ...result, publication: submitted.right.publication };
         } else {
           if (!session.finished) yield* advance(session);
           result = yield* attempt(() =>

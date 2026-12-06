@@ -9,6 +9,12 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.5.0
+
+Stop processes that write to the project, stop the viewer, and back up the complete state directory as described below. Install matching CLI and skill versions. The next write or `overmaind migrate` adds storage for immutable publications, images and thumbnails. They live inside SQLite and are included in the same backup. Existing waits and claims carry over. Restart the viewer to load the new UI. A review tool that was waiting before this upgrade needs to associate its existing decision with that visit through its own integration.
+
+Versions 0.2.0 through 0.4.0 refuse storage format 3. For rollback, stop the new processes, move the new state aside and restore the whole pre-upgrade backup before installing an earlier version. Restore matching workflow definitions. Preserve the newer state if it contains subsequent work.
+
 ## Upgrading to 0.4.0
 
 Stop all overmAInd processes that use the state directory, including agents with older skill-bundled CLIs. Copy the full state directory to a private backup, including any SQLite sidecar files. The directory is `$OVERMAIND_STATE_DIR` when configured, otherwise `$XDG_STATE_HOME/overmaind`, defaulting to `~/.local/state/overmaind`. A copy of the complete directory covers all its projects and preserves visit claims. Keep the matching workflow Markdown in version control.

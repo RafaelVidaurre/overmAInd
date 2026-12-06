@@ -1,7 +1,9 @@
+import { allowedToolUrl } from "../extensions.js";
+import { descriptors, previewFor, artifactContent } from "./results.js";
 import { storage } from "../storage-format.js";
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import type { Run, Session, Visit, Workflow } from "../model.js";
+import { digest, type Run, type Session, type Visit, type Workflow } from "../model.js";
 import type {
   RunDTO,
   RunStatus,
@@ -93,10 +95,15 @@ function blockedKind(session: Session): SessionDTO["blocked"] {
   return "other";
 }
 
-function visitDTO(visit: Visit, n: number): VisitDTO {
+function visitDTO(db: DatabaseSync, project: string, run: Run, visit: Visit, n: number, canAct: boolean): VisitDTO {
   const wait = currentWait(visit);
+  const url = canAct && wait?.action && allowedToolUrl(project, wait.action.url);
+  const action = url && wait?.action ? { url, label: clip(wait.action.label, 80) } : undefined;
   return {
     n,
+    attachmentCount: new Set(visit.publications?.map((ref) => ref.receipt)).size,
+    attachmentRevision: visit.publications?.length ? digest(visit.publications).slice(0, 16) : undefined,
+    thumbnail: previewFor(db, run.id, n, visit),
     step: visit.step,
     title: visit.title,
     started: visit.started,
@@ -105,14 +112,14 @@ function visitDTO(visit: Visit, n: number): VisitDTO {
     next: visit.ended ? (visit.next ?? null) : null,
     superseded: Boolean(visit.superseded),
     owner: ownerLabel(visit),
-    waiting: wait ? { reason: clip(wait.reason, 280), since: wait.since } : null,
+    waiting: wait ? { reason: clip(wait.reason, 280), since: wait.since, action } : null,
     waits: visit.waits?.length ?? 0,
     checkFailures: visit.checkErrors?.length ?? 0,
     children: [...visit.children],
   };
 }
 
-function runDTO(session: Session, run: Run): RunDTO {
+function runDTO(db: DatabaseSync, project: string, session: Session, run: Run): RunDTO {
   const status = runStatus(session, run);
   const parent = run.parent ? session.runs[run.parent] : undefined;
   const at = parent?.visits.findIndex((v) => v.children.includes(run.id));
@@ -127,7 +134,7 @@ function runDTO(session: Session, run: Run): RunDTO {
         : null,
     parentVisit: at !== undefined && at >= 0 ? at + 1 : null,
     start: typeof run.start === "string" ? run.start : null,
-    visits: run.visits.map((v, i) => visitDTO(v, i + 1)),
+    visits: run.visits.map((v, i) => visitDTO(db, project, run, v, i + 1, status === "waiting" && !v.superseded && !session.finished)),
   };
 }
 
@@ -163,15 +170,43 @@ function summary(session: Session): RunSummaryDTO {
     current,
     runs: Object.values(session.runs).filter((r) => !r.superseded).length,
     activeRuns: session.finished ? 0 : live.length,
+    attachmentCount: new Set(Object.values(session.runs).flatMap((run) =>
+      run.visits.flatMap((v) => (v.publications ?? []).map((p) => p.receipt)))).size,
   };
 }
 
-function sessionDTO(session: Session, focus: string): SessionDTO {
+function sessionDTO(db: DatabaseSync, project: string, session: Session, focus: string): SessionDTO {
   const workflows: Record<string, WorkflowDTO> = {};
   for (const run of Object.values(session.runs)) {
     const flow: Workflow | undefined = session.definitions[run.file];
     if (flow && !workflows[run.file]) workflows[run.file] = workflowDTO(flow);
   }
+  const runs = Object.values(session.runs).map((r) => runDTO(db, project, session, r));
+  // A call displays its own children's evidence even when the run was opened
+  // at the root. Preserve the source visit so inspection opens that attempt.
+  const byId = new Map(runs.map((r) => [r.id, r]));
+  type Preview = { thumbnail: NonNullable<VisitDTO["thumbnail"]>; at: string };
+  const previews = new Map<string, Preview | undefined>();
+  const newest = (a: Preview | undefined, b: Preview | undefined) => b && (!a || b.at >= a.at) ? b : a;
+  const collect = (run: RunDTO): Preview | undefined => {
+    if (previews.has(run.id)) return previews.get(run.id);
+    previews.set(run.id, undefined);
+    let latest: Preview | undefined;
+    for (const visit of run.visits) {
+      let childPreview: Preview | undefined;
+      for (const id of visit.children) {
+        const child = byId.get(id);
+        if (child && child.status !== "superseded") childPreview = newest(childPreview, collect(child));
+      }
+      const own = visit.thumbnail && { thumbnail: visit.thumbnail, at: visit.ended ?? visit.started };
+      const visible = own ?? childPreview;
+      if (visible) visit.thumbnail = visible.thumbnail;
+      if (!visit.superseded) latest = newest(latest, visible);
+    }
+    previews.set(run.id, latest);
+    return latest;
+  };
+  for (const run of runs) collect(run);
   return {
     root: session.id,
     focus,
@@ -180,7 +215,7 @@ function sessionDTO(session: Session, focus: string): SessionDTO {
     finished: session.finished ?? null,
     status: sessionStatus(session),
     blocked: blockedKind(session),
-    runs: Object.values(session.runs).map((r) => runDTO(session, r)),
+    runs,
     workflows,
   };
 }
@@ -190,7 +225,7 @@ function sessionDTO(session: Session, focus: string): SessionDTO {
 export class RunReader {
   private db: DatabaseSync | undefined;
 
-  constructor(readonly path: string) {}
+  constructor(readonly path: string, private readonly project = "") {}
 
   private connection() {
     if (this.db) return this.db;
@@ -228,19 +263,37 @@ export class RunReader {
     return out;
   }
 
-  session(id: string): SessionDTO | undefined {
-    if (!RUN_ID.test(id)) return undefined;
+  private withRun<T>(id: string, read: (db: DatabaseSync, session: Session, run: Run) => T): T | undefined {
+    if (!RUN_ID.test(id)) return;
     const db = this.connection();
-    if (!db) return undefined;
-    const row = storage.read(db, () => db
-      .prepare(
+    if (!db) return;
+    return storage.read(db, () => {
+      const row = db.prepare(
         "SELECT body FROM sessions JOIN run_ids ON sessions.id = run_ids.root WHERE run_ids.id = ?",
-      )
-      .get(id));
-    if (!row) return undefined;
-    const session: Session = JSON.parse(row.body as string);
-    if (!session.runs[id]) return undefined;
-    return sessionDTO(session, id);
+      ).get(id);
+      if (!row) return;
+      const session: Session = JSON.parse(String(row.body));
+      const run = session.runs[id];
+      if (run) return read(db, session, run);
+    });
+  }
+
+  session(id: string) {
+    return this.withRun(id, (db, session) => sessionDTO(db, this.project, session, id));
+  }
+
+  attachments(id: string, n: number) {
+    return this.withRun(id, (db, _session, run) => {
+      const visit = run.visits[n - 1];
+      if (visit) return { attachments: descriptors(db, this.project, id, n, visit.publications ?? [], _session) };
+    });
+  }
+
+  content(id: string, n: number, resultId: string, slot: number | "thumbnail", head: boolean, range?: string) {
+    return this.withRun(id, (db, _session, run) => {
+      const visit = run.visits[n - 1];
+      if (visit) return artifactContent(db, visit.publications ?? [], resultId, slot, head, range);
+    });
   }
 
   close() {

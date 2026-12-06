@@ -1,3 +1,4 @@
+import { collectPublications, publicationRef } from "./publications.js";
 import { storage } from "./storage-format.js";
 import { Context, Effect, Exit, Layer } from "effect";
 import { spawnSync } from "node:child_process";
@@ -10,6 +11,7 @@ import {
   fields,
   Problem,
   type Json,
+  type PublicationRef,
   type Fields,
   type Session,
 } from "./model.js";
@@ -31,7 +33,10 @@ export class Checks extends Context.Tag("overmaind/Checks")<
       argv: string[],
       inputs: Fields,
       namedOutcomes?: string[],
-    ) => Effect.Effect<{ outcome: string; result: Json }, Problem>;
+    ) => Effect.Effect<
+      { outcome: string; result: Json; publication?: PublicationRef },
+      Problem
+    >;
   }
 >() {}
 
@@ -76,7 +81,11 @@ export const projectChecks = (root: string) =>
                 "Check must report a JSON outcome from: " +
                   namedOutcomes.join(", "),
               );
-            return { outcome: report.outcome, result: report.result ?? null };
+            return {
+              outcome: report.outcome,
+              result: report.result ?? null,
+              publication: publicationRef(report.publication, report.relation),
+            };
           }
           return {
             outcome: proc.status === 0 ? "pass" : "fail",
@@ -156,8 +165,10 @@ class Repository {
       .prepare("SELECT id FROM sessions WHERE finished < ? ORDER BY finished")
       .all(before)
       .map((r) => r.id);
-    if (apply)
+    if (apply) {
       this.db.prepare("DELETE FROM sessions WHERE finished < ?").run(before);
+      collectPublications(this.db);
+    }
     return { before, applied: apply, runs };
   }
 }

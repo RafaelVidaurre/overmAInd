@@ -1,6 +1,6 @@
 # Visit results: what readers and authors see
 
-**Design proposal. Nothing in this folder is released.** overmAInd 0.4.0 shows each visit's step, outcome, route, timing, owner and waits. It never sends a visit's inputs or result to the browser, and it has no extensions. The engine, registry, publication protocol and storage are specified in [the extensions design](../extensions.md), which owns those decisions. This document covers what a person sees and what a tool author or agent does. The [reader and author contract](../extensions.md#reader-and-author-contract) records the scope and decisions behind the mockup.
+This document records the interaction design and its prototype. The live viewer in 0.5.0 supports visit attachments, diagram thumbnails and review actions. The [extension protocol](../extensions.md) documents the shipped interfaces.
 
 Open [mockup.html](mockup.html) in any browser. It's one self-contained file with invented data. It shows desktop and phone, reruns, a batch of nested calls, a project without Jam, missing bytes, and a test report from an unrelated tool.
 
@@ -25,14 +25,14 @@ Each level answers a narrower question. A reader moves down by asking, and no le
 
 | Level | Where | What it shows | What it loads |
 | --- | --- | --- | --- |
-| 0 · Count | Run card, diagram node, visit row | A paperclip with a count, such as `📎 2`. A node counts its latest attempt. A run card counts the whole tree. | Counts only, from the overview |
+| 0 · Count | Run card, diagram node, visit row | A paperclip with a count, such as `📎 2`. A node counts its latest attempt. A run card counts the whole tree. | Counts from the overview and a small still for diagram steps with an image |
 | 1 · Description | Step inspector, a visit's header | Each attachment's title, type label, relation, size and format, e.g. "Lantern sprite mesh · 3D model · GLB · 4.1 MB · Made here" | Descriptors, on selecting a step or visit |
 | 2 · Preview | Visit view | Images, image groups and text inline. A model shows its preview still. | Raster and text bytes, when the visit opens. Images below the fold load as they scroll into view. |
 | 3 · Inspect | Visit view, by explicit action | A rotatable 3D model, full-resolution zoom, side-by-side comparison with another attempt | The GLB or the full image, after a press that states the size ("Rotate in 3D · 4.1 MB") |
 | 4 · Tool | Action row | "Open in Jam" at that record's revision | Nothing in the viewer |
 | — · Record | "Technical details" (collapsed) | Type ID, record key, digest, byte size, the extension that declared the type and the contract version | Already loaded |
 
-The diagram stays a map of routes. It doesn't show thumbnails, because routes are what a diagram is for, and the architecture's acceptance criterion is "no media until requested". The count tells the reader where to click.
+A diagram step can show a small thumbnail of its recorded output. Selecting the thumbnail opens the exact source visit, including when a parent displays an image from its child. Full-size images and model files load on inspection.
 
 ## The visit view
 

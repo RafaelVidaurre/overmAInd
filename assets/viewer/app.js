@@ -2,102 +2,9 @@
 // project's workflow definitions and runs, and listens for change events.
 // All text is inserted with textContent.
 
-import { END, isStart, kindLabel, layoutWorkflow, pathOf } from "/assets/graph.js";
-
-const SVG = "http://www.w3.org/2000/svg";
-const $ = (sel, root = document) => root.querySelector(sel);
-
-// Short author text (input and outcome descriptions) is plain text in which
-// `backticks` mark code, as in the Markdown around it.
-function plainCode(text) {
-  return text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? h("code", { text: part }) : part)).filter((x) => x !== "");
-}
-
-function h(tag, attrs = {}, ...children) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k === "class") el.className = v;
-    else if (k === "text") el.textContent = v;
-    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else el.setAttribute(k, v === true ? "" : String(v));
-  }
-  for (const c of children.flat(Infinity)) {
-    if (c === null || c === undefined || c === false) continue;
-    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
-  }
-  return el;
-}
-
-function s(tag, attrs = {}, ...children) {
-  const el = document.createElementNS(SVG, tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k === "text") el.textContent = v;
-    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else el.setAttribute(k, String(v));
-  }
-  for (const c of children.flat(Infinity)) if (c) el.append(c);
-  return el;
-}
-
-const ICONS = {
-  agent: "M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM5 20a7 7 0 0 1 14 0",
-  check: "M8.5 12.5l2.5 2.5 4.5-5M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17z",
-  call: "M4 4h11v11H4zM9 9v11h11V9",
-  fork: "M7 4v5a4 4 0 0 0 4 4h2a4 4 0 0 1 4 4v3M7 20V9",
-  start: "M8 5.5v13l10.5-6.5z",
-  back: "M15 5l-7 7 7 7",
-  close: "M6 6l12 12M18 6L6 18",
-  end: "M6 6h12v12H6z",
-};
-const icon = (name, cls = "") => {
-  const el = s("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", class: "i " + cls }, s("path", { d: ICONS[name] }));
-  return el;
-};
-
-// ---------- formatting ----------
-
-const STATUS_LABEL = {
-  active: "Active",
-  waiting: "Waiting",
-  blocked: "Blocked",
-  finished: "Finished",
-  cancelled: "Cancelled",
-  superseded: "Replaced",
-};
-
-const chip = (status, label) => h("span", { class: "chip " + status, text: label ?? STATUS_LABEL[status] ?? status });
-
-function ago(iso) {
-  if (!iso) return "";
-  const sec = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
-  if (sec < 5) return "just now";
-  if (sec < 60) return sec + "s ago";
-  const min = Math.round(sec / 60);
-  if (min < 60) return min + "m ago";
-  const hr = Math.round(min / 60);
-  if (hr < 48) return hr + "h ago";
-  return new Date(iso).toLocaleDateString();
-}
-
-function span(fromIso, toIso) {
-  const ms = Date.parse(toIso ?? new Date().toISOString()) - Date.parse(fromIso);
-  const sec = Math.max(0, Math.round(ms / 1000));
-  if (sec < 60) return sec + "s";
-  const min = Math.floor(sec / 60);
-  if (min < 60) return min + "m " + (sec % 60) + "s";
-  const hr = Math.floor(min / 60);
-  if (hr < 48) return hr + "h " + (min % 60) + "m";
-  return Math.floor(hr / 24) + "d " + (hr % 24) + "h";
-}
-
-const time = (iso, prefix = "") =>
-  h("time", { datetime: iso, title: new Date(iso).toLocaleString(), "data-ago": prefix, text: prefix + ago(iso) });
-
-const shortId = (id) => id.slice(0, 8);
-const plural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
-const narrow = () => window.matchMedia("(max-width: 899px)").matches;
+import { END, isStart, kindLabel, layoutWorkflow, pathOf, THUMB } from "/assets/graph.js";
+import { $, ICONS, STATUS_LABEL, ago, chip, clip, h, icon, narrow, plainCode, plural, s, shortId, span, time } from "/assets/ui.js";
+import { createVisits, visitHref } from "/assets/visit.js";
 
 // ---------- state ----------
 
@@ -121,9 +28,36 @@ const state = {
 
 const app = $("#app");
 
+// Visit pages, attachments and thumbnails. Their loads finish asynchronously
+// and ask for a light re-render of whatever is on screen.
+let lightTimer = 0;
+const lightRender = (diagram) => {
+  clearTimeout(lightTimer);
+  lightTimer = setTimeout(() => {
+    if (mounted?.kind === "visit") renderDetail();
+    else if (mounted?.kind === "run") {
+      renderInspector();
+      if (diagram) drawDiagram();
+    }
+  }, 16);
+};
+const visitView = createVisits({
+  state,
+  runById: (id) => runById(id),
+  chain: (run) => chain(run),
+  stepTitle: (wf, id) => stepTitle(wf, id),
+  statusOf: (run) => statusOf(run),
+  kidLinks: (ids) => kidLinks(ids),
+  backToRun: (run, step, n) => backToRun(run, step, n),
+  rerender: () => lightRender(false),
+  thumbChanged: () => lightRender(true),
+});
+
 function parseRoute() {
   const run = /^#\/run\/([0-9a-fA-F-]{36})$/.exec(location.hash);
   if (run) return { kind: "run", id: run[1].toLowerCase() };
+  const visit = /^#\/run\/([0-9a-fA-F-]{36})\/visit\/([1-9][0-9]{0,8})$/.exec(location.hash);
+  if (visit) return { kind: "visit", id: visit[1].toLowerCase(), n: Number(visit[2]) };
   const wf = /^#\/workflow\/(.+)$/.exec(location.hash);
   if (wf)
     try {
@@ -132,7 +66,8 @@ function parseRoute() {
   return { kind: "list" };
 }
 
-const routeKey = (r = parseRoute()) => (r.kind === "run" ? r.id : r.kind === "workflow" ? "wf:" + r.file : null);
+const routeKey = (r = parseRoute()) => (r.kind === "run" ? r.id : r.kind === "visit" ? r.id + "/visit/" + r.n : r.kind === "workflow" ? "wf:" + r.file : null);
+const isRunRoute = (r) => r.kind === "run" || r.kind === "visit";
 const workflowHref = (file) => "#/workflow/" + encodeURIComponent(file);
 const workflowEntry = (file) => state.workflows?.find((w) => w.file === file);
 
@@ -166,7 +101,7 @@ async function refresh() {
       const [runs, workflows, session, definition] = await Promise.all([
         settle(getJSON("/api/runs")),
         settle(getJSON("/api/workflows")),
-        r.kind === "run" ? settle(getJSON("/api/runs/" + r.id)) : null,
+        isRunRoute(r) ? settle(getJSON("/api/runs/" + r.id)) : null,
         r.kind === "workflow" ? settle(getJSON("/api/workflows/" + encodeURIComponent(r.file))) : null,
       ]);
       const failures = [runs, workflows, session, definition].filter((x) => x?.error).map((x) => x.error.message);
@@ -185,10 +120,10 @@ async function refresh() {
       else if (failures.some((m) => STORAGE_ERRORS.includes(m))) setLive("offline", failures.find((m) => STORAGE_ERRORS.includes(m)));
       else if (!failures.length && streamOpen) setLive("live", "Live");
       if (key !== routeKey()) return;
-      if (r.kind === "run" && !session.error) {
+      if (isRunRoute(r) && !session.error) {
         state.session = session.value ?? null;
         state.sessionError = session.missing ? "missing" : null;
-      } else if (r.kind !== "run") state.session = null;
+      } else if (!isRunRoute(r)) state.session = null;
       if (r.kind === "workflow" && !definition.error) {
         state.definition = definition.value ?? null;
         state.definitionError = definition.missing ? "missing" : null;
@@ -233,6 +168,7 @@ function connect() {
   es.addEventListener("open", () => {
     streamOpen = true;
     setLive("live", "Live");
+    visitView.retryOffline();
   });
   es.addEventListener("change", scheduleRefresh);
   es.addEventListener("error", () => {
@@ -286,7 +222,7 @@ function renderRunList(list) {
         { class: "card run-card", href: "#/run/" + r.id, "aria-current": String(r.id === focusRoot) },
         h("div", { class: "row" }, h("span", { class: "title", text: r.title }), chip(r.status)),
         now ? h("div", { class: "now" }, now.run === r.id ? "At " : "In a called workflow at ", h("b", { text: now.title })) : null,
-        h("div", { class: "meta" }, time(r.updated, "updated "), r.runs > 1 ? h("span", { text: plural(r.runs - 1, "called run") }) : null),
+        h("div", { class: "meta" }, time(r.updated, "updated "), r.runs > 1 ? h("span", { text: plural(r.runs - 1, "called run") }) : null, clip(r.attachmentCount ?? 0, plural(r.attachmentCount ?? 0, "attachment") + " in this run")),
       ),
     );
   };
@@ -492,6 +428,11 @@ let mounted = null;
 // gets tabs for its activity.
 function mount(kind) {
   const detail = $("#detail");
+  if (kind === "visit") {
+    mounted = { kind, head: h("header", { class: "page-head" }), main: h("section", { class: "stagecol", "aria-label": "Visit" }), side: h("aside", { class: "inspector", "aria-label": "Visit details" }) };
+    detail.replaceChildren(mounted.head, h("div", { class: "workspace visit-view" }, mounted.main, mounted.side));
+    return;
+  }
   const canvas = h("div", { class: "canvas", "aria-label": "Workflow diagram" });
   const inspector = h("aside", { class: "inspector", "aria-label": "Details" });
   const tabs = kind === "run" ? h("div", { class: "tabs", role: "tablist", "aria-label": "Run views" }) : null;
@@ -568,6 +509,20 @@ function renderDetail() {
     detail.replaceChildren(h("div", { class: "skeleton page" }));
     return;
   }
+  if (r.kind === "visit") {
+    const fresh = !mounted || mounted.kind !== "visit" || !detail.contains(mounted.head);
+    if (fresh) mount("visit");
+    visitView.render(mounted, r.id, r.n);
+    if (fresh || mounted.shown !== r.n) {
+      mounted.shown = r.n;
+      const title = mounted.head.querySelector("h1");
+      if (title && !mounted.main.contains(document.activeElement)) {
+        title.tabIndex = -1;
+        title.focus({ preventScroll: true });
+      }
+    }
+    return;
+  }
   if (!mounted || mounted.kind !== "run" || !detail.contains(mounted.head)) mount("run");
   const run = runById(state.session.focus);
   const wf = state.session.workflows[run.workflow];
@@ -575,6 +530,11 @@ function renderDetail() {
   renderActivity(run, wf);
   drawDiagram();
   renderInspector();
+  if (state.focusVisit) {
+    const n = state.focusVisit;
+    state.focusVisit = null;
+    requestAnimationFrame(() => (narrow() ? sheetBody : mounted.inspector).querySelector('[data-visit="' + n + '"]')?.focus());
+  }
 }
 
 // ---------- workflow page ----------
@@ -700,22 +660,12 @@ function renderRunHead(run, wf) {
       h("span", { class: "mono faint", title: run.id, text: shortId(run.id) }),
     ),
   ];
-  if (open?.waiting) items.push(h("p", { class: "banner waiting" }, h("b", { text: "Waiting · " }), open.waiting.reason, " ", time(open.waiting.since, "since ")));
-  // A parent waits on work inside the workflows it called: say where and why.
+  if (open?.waiting) items.push(visitView.waitBanner(open));
+  // A parent waits on work inside the workflows it called: say where and why,
+  // and offer the review action right here so nobody has to find the node.
   else
     for (const { kid, visit } of waitingBelow(run).slice(0, 3))
-      items.push(
-        h(
-          "p",
-          { class: "banner waiting" },
-          h("b", { text: "Waiting in " }),
-          h("a", { href: "#/run/" + kid.id, text: (sess.workflows[kid.workflow]?.title ?? kid.workflow) + " › " + visit.title }),
-          h("b", { text: " · " }),
-          visit.waiting.reason,
-          " ",
-          time(visit.waiting.since, "since "),
-        ),
-      );
+      items.push(visitView.waitBanner(visit, h("a", { href: visitHref(kid.id, visit.n), text: (sess.workflows[kid.workflow]?.title ?? kid.workflow) + " › " + visit.title })));
   if (sess.blocked && ["active", "blocked"].includes(status) && run.status !== "finished")
     items.push(
       h(
@@ -758,16 +708,30 @@ function kidLinks(ids) {
 
 function visitItem(v, wf, run, compact) {
   const current = v === openVisit(run);
+  const open = () => (location.hash = visitHref(run.id, v.n));
+  const attempt = visitView.attemptNumber(run, v);
   return h(
     "li",
     {
       class: ["visit", current ? "current" : "", current && v.waiting ? "waiting" : "", v.superseded ? "superseded" : ""].join(" "),
-      tabindex: compact ? undefined : "0",
-      onclick: compact ? undefined : () => select(v.step),
-      onkeydown: compact ? undefined : (e) => e.key === "Enter" && select(v.step),
+      tabindex: "0",
+      role: "link",
+      "data-visit": v.n,
+      "aria-label": (compact ? "" : v.title + ", ") + (attempt ? "attempt " + attempt : "replaced visit") + ", visit " + v.n + (v.attachmentCount ? ", " + plural(v.attachmentCount, "attachment") : ""),
+      onclick: (e) => !e.target.closest("a, button") && open(),
+      onkeydown: (e) => e.target === e.currentTarget && e.key === "Enter" && open(),
     },
     h("span", { class: "n", text: "#" + v.n }),
-    h("div", { class: "what" }, compact ? null : h("b", { text: v.title }), current ? chip(v.waiting ? "waiting" : run.status === "blocked" ? "blocked" : "active", v.waiting ? "Waiting" : "Now") : null, v.superseded ? chip("superseded") : null),
+    h(
+      "div",
+      { class: "what" },
+      compact ? null : h("b", { text: v.title }),
+      attempt && attempt > 1 ? h("span", { class: "att", text: "attempt " + attempt }) : null,
+      current ? chip(v.waiting ? "waiting" : run.status === "blocked" ? "blocked" : "active", v.waiting ? "Waiting" : "Now") : null,
+      v.superseded ? chip("superseded") : null,
+      h("span", { class: "grow" }),
+      clip(v.attachmentCount ?? 0),
+    ),
     v.ended
       ? h("div", { class: "route" }, v.outcome ? h("span", { class: "outcome", text: v.outcome }) : null, h("span", { class: "arrow", text: "→" }), h("span", { text: stepTitle(wf, v.next) }))
       : h("div", { class: "route", text: v.children.length ? "Following called runs" : current ? "In progress" : "Open" }),
@@ -781,8 +745,9 @@ function visitItem(v, wf, run, compact) {
       v.waits && !v.waiting ? " · waited " + plural(v.waits, "time") : "",
       v.checkFailures ? " · check failed " + plural(v.checkFailures, "time") : "",
     ),
-    v.waiting ? h("div", { class: "reason", text: v.waiting.reason }) : null,
+    v.waiting ? h("div", { class: "reason" }, h("span", { text: v.waiting.reason }), visitView.actionButton(v.waiting.action)) : null,
     v.children.length ? h("div", { class: "links" }, kidLinks(v.children)) : null,
+    compact ? visitView.rowDescriptions(run, v) : null,
   );
 }
 
@@ -838,7 +803,7 @@ function clearSelection() {
 }
 
 function subject() {
-  if (!mounted) return null;
+  if (!mounted || mounted.kind === "visit") return null;
   if (mounted.kind === "workflow") {
     const wf = state.definition;
     return wf && !wf.error ? { key: "wf:" + wf.file, wf, run: null } : null;
@@ -870,7 +835,7 @@ function stepPanel(wf, id, run) {
   const routes = routesOf(wf, id);
   const from = wf.edges.filter((e) => e.to === id);
   const calls = step.kind === "call" && step.call ? [{ name: null, call: step.call }] : step.forks.filter((f) => f.call);
-  const visits = run ? run.visits.filter((v) => v.step === id && (!v.superseded || state.showSuperseded)) : [];
+  const seen = run ? run.visits.filter((v) => v.step === id && (!v.superseded || state.showSuperseded)) : [];
   const instructions = full?.instructions?.length ? prose(full.instructions) : step.summary ? h("div", { class: "prose" }, h("p", { text: step.summary })) : null;
   const fallback =
     step.kind === "check"
@@ -882,6 +847,7 @@ function stepPanel(wf, id, run) {
           : "No instructions.";
   return [
     h("div", { class: "panel-head" }, h("div", { class: "kind k-" + step.kind }, icon(step.kind), h("span", { text: kindLabel(step) })), h("h2", { text: step.title })),
+    run ? visitView.openAttemptButton(run, id) : null,
     calls.length ? h("div", { class: "links" }, calls.map((c) => workflowLink(c.call, (c.name ? c.name + " · " : "") + calledTitle(c.call) + (step.start ? " · start " + step.start : "")))) : null,
     instructions ?? h("p", { class: "hint", text: fallback }),
     h("h3", { class: "section-label", text: routes.length > 1 ? "Where each result goes" : "Then" }),
@@ -920,8 +886,8 @@ function stepPanel(wf, id, run) {
       : null,
     run
       ? [
-          h("h3", { class: "section-label", text: visits.length ? "Visits in this run" : "Not visited in this run" }),
-          visits.length ? h("ol", { class: "visits" }, [...visits].reverse().map((v) => visitItem(v, wf, run, true))) : null,
+          h("h3", { class: "section-label", text: seen.length ? "Attempts · newest first" : "Not visited in this run" }),
+          seen.length ? h("ol", { class: "visits" }, [...seen].reverse().map((v) => visitItem(v, wf, run, true))) : null,
         ]
       : null,
     h(
@@ -971,7 +937,7 @@ function inspectorContent() {
 }
 
 function renderInspector() {
-  if (!mounted) return;
+  if (!mounted || mounted.kind === "visit") return;
   const exposed = !!(state.selected || mounted.overview);
   mounted.inspector.parentElement.classList.toggle("diagram-only", mounted.kind === "workflow" && !exposed);
   if (mounted.kind === "workflow" && !exposed) {
@@ -1036,6 +1002,65 @@ function textLines(lines, x, y, lh, cls) {
   return lines.map((line, i) => s("text", { class: cls, x, y: y + i * lh, text: line }));
 }
 
+// The newest published thumbnail at the foot of a step card. It is its own
+// link to the visit that made it, separate from selecting the step.
+function nodeThumb(n, v, run, wf) {
+  const target = v.thumbnail.from && typeof v.thumbnail.from.run === "string" ? v.thumbnail.from : { run: run.id, n: v.n };
+  const t = visitView.thumb(v.thumbnail.url);
+  const y0 = n.h - 12 - THUMB.h;
+  const x0 = 12;
+  const attempt = visitView.attemptNumber(run, v);
+  const label = v.thumbnail.label || "Attachment";
+  const where = target.run === run.id ? "Attempt " + attempt : "From " + (calledRunTitle(target.run) ?? "a called run");
+  const open = (ev) => {
+    ev.stopPropagation();
+    ev.preventDefault();
+    location.hash = visitHref(target.run, target.n);
+  };
+  const g = s("g", {
+    class: "thumb",
+    role: "link",
+    tabindex: "0",
+    "aria-label": "Open " + label + ", " + where.toLowerCase(),
+    onclick: open,
+    onkeydown: (ev) => (ev.key === "Enter" || ev.key === " ") && open(ev),
+  });
+  g.append(s("rect", { class: "thumb-row", x: x0 - 4, y: y0 - 4, width: n.w - 2 * x0 + 8, height: THUMB.h + 8, rx: 9 }));
+  g.append(s("rect", { class: "thumb-bg" + (t.status === "loading" ? " loading" : ""), x: x0, y: y0, width: THUMB.w, height: THUMB.h, rx: 6 }));
+  if (t.status === "ok") g.append(s("image", { href: t.data, x: x0 + 1, y: y0 + 1, width: THUMB.w - 2, height: THUMB.h - 2, preserveAspectRatio: "xMidYMid meet", class: "thumb-img" }));
+  else if (t.status === "error") g.append(s("text", { class: "thumb-missing", x: x0 + THUMB.w / 2, y: y0 + THUMB.h / 2 + 4, "text-anchor": "middle", text: "Unavailable" }));
+  g.append(s("rect", { class: "thumb-frame", x: x0, y: y0, width: THUMB.w, height: THUMB.h, rx: 6 }));
+  const tx = x0 + THUMB.w + 10;
+  const chars = Math.max(8, Math.floor((n.w - tx - 12) / 7));
+  const lines = wrapText(label, chars, 2);
+  lines.forEach((line, i) => g.append(s("text", { class: "thumb-label", x: tx, y: y0 + 17 + i * 16, text: line })));
+  g.append(s("text", { class: "thumb-open", x: tx, y: y0 + 17 + lines.length * 16 + 4, text: where + " · Open ›" }));
+  return g;
+}
+
+function calledRunTitle(id) {
+  const r = runById(id);
+  return r ? state.session.workflows[r.workflow]?.title ?? null : null;
+}
+
+function wrapText(text, chars, max) {
+  const words = String(text).split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = "";
+  for (const w of words) {
+    if (line && (line + " " + w).length > chars) {
+      lines.push(line);
+      line = w;
+    } else line = line ? line + " " + w : w;
+  }
+  if (line) lines.push(line);
+  if (lines.length > max) {
+    lines.length = max;
+    lines[max - 1] = lines[max - 1].slice(0, chars - 1) + "…";
+  }
+  return lines.map((l) => (l.length > chars ? l.slice(0, chars - 1) + "…" : l));
+}
+
 function drawDiagram() {
   const subj = subject();
   if (!subj) return;
@@ -1047,8 +1072,16 @@ function drawDiagram() {
   }
   const width = canvas.clientWidth || window.innerWidth;
   const compact = width < 560;
-  const L = layoutWorkflow(wf, { width: Math.max(300, width - 8), compact, called: calledTitle });
   const facts = run ? runFacts(run, wf) : NO_FACTS;
+  // Per step: the latest attempt's attachment count, and the newest
+  // published thumbnail with the visit it opens.
+  const latestOf = new Map();
+  const thumbOf = new Map();
+  for (const v of facts.visits) {
+    latestOf.set(v.step, v);
+    if (v.thumbnail?.url) thumbOf.set(v.step, v);
+  }
+  const L = layoutWorkflow(wf, { width: Math.max(300, width - 8), compact, called: calledTitle, media: new Set(thumbOf.keys()) });
   const status = run ? statusOf(run) : null;
   const previous = (run && state.counts.get(run.id)) ?? new Map();
   if (run) state.counts.set(run.id, facts.perStep);
@@ -1196,10 +1229,27 @@ function drawDiagram() {
       if (kids.length) badge = (count > 1 ? "×" + count + " · " : "") + kids.filter((k) => k.status === "finished").length + "/" + kids.length + " done";
     }
     if (isCurrent) badge = (facts.open.waiting ? "waiting" : status === "blocked" ? "blocked" : "now") + (count > 1 ? " · ×" + count : "");
+    let right = n.w - 8;
     if (badge) {
       const w = badge.length * 6.4 + 14;
       g.append(s("rect", { class: "badge", x: n.w - w - 8, y: 9, width: w, height: 18, rx: 9 }), s("text", { class: "badge-text", x: n.w - 8 - w / 2, y: 22, "text-anchor": "middle", text: badge }));
+      right -= w + 6;
     }
+    const attached = latestOf.get(step.id)?.attachmentCount ?? 0;
+    if (attached) {
+      const label = String(attached);
+      const w = 16 + label.length * 6.6;
+      g.append(
+        s(
+          "g",
+          { class: "clip-count", transform: "translate(" + (right - w) + ",10)" },
+          s("title", { text: plural(attached, "attachment") + " on the latest attempt" }),
+          s("svg", { x: 0, y: 1, width: 13, height: 13, viewBox: "0 0 24 24" }, s("path", { d: ICONS.clip })),
+          s("text", { x: 15, y: 12, text: label }),
+        ),
+      );
+    }
+    if (n.thumb) g.append(nodeThumb(n, thumbOf.get(step.id), run, wf));
     nodeLayer.append(g);
   }
   svg.append(routeLayer, nodeLayer, labelLayer);
@@ -1225,13 +1275,18 @@ function navigate() {
   const r = parseRoute();
   const key = routeKey(r);
   if (key !== state.focus) {
-    const sameTree = r.kind === "run" && state.session?.runs.some((x) => x.id === r.id);
+    const sameTree = isRunRoute(r) && state.session?.runs.some((x) => x.id === r.id);
     if (mounted) mounted.overview = false;
+    const back = state.returnTo && r.kind === "run" && state.returnTo.run === r.id ? state.returnTo : null;
+    state.returnTo = null;
     state.focus = key;
-    state.selected = null;
-    state.fitted = null;
+    state.selected = back?.step ?? null;
+    state.focusVisit = back?.n ?? null;
+    state.fitted = back ? (state.fitted ?? null) : null;
     closeSheet();
+    if (r.kind !== "visit") visitView.leave();
     if (!sameTree) {
+      visitView.forget();
       state.session = null;
       state.sessionError = null;
       state.tab = "diagram";
@@ -1242,18 +1297,35 @@ function navigate() {
     }
   }
   render();
+  if (state.selected && narrow() && mounted?.kind === "run") openSheet();
   refresh();
+}
+
+/** Leave a visit page for its run, with the step selected and the row focused. */
+function backToRun(runId, step, n) {
+  state.returnTo = { run: runId, step, n };
+  location.hash = "#/run/" + runId;
 }
 
 $("#back").addEventListener("click", () => {
   const r = parseRoute();
+  if (r.kind === "visit") {
+    const v = runById(r.id)?.visits.find((x) => x.n === r.n);
+    return backToRun(r.id, v?.step ?? null, r.n);
+  }
   const run = r.kind === "run" && state.session && runById(state.session.focus);
   location.hash = run?.parent ? "#/run/" + run.parent : "#/";
 });
 for (const b of $("#filters").querySelectorAll("button")) b.addEventListener("click", () => setList(b.dataset.filter));
 window.addEventListener("hashchange", navigate);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && (state.selected || mounted?.overview)) clearSelection();
+  if (e.key !== "Escape") return;
+  const r = parseRoute();
+  if (r.kind === "visit") {
+    const v = runById(r.id)?.visits.find((x) => x.n === r.n);
+    return backToRun(r.id, v?.step ?? null, r.n);
+  }
+  if (state.selected || mounted?.overview) clearSelection();
 });
 let resizeTimer = 0;
 let wasNarrow = narrow();
@@ -1264,8 +1336,9 @@ window.addEventListener("resize", () => {
       wasNarrow = narrow();
       closeSheet();
       renderDetail();
-      if (wasNarrow && (state.selected || mounted?.overview)) openSheet();
-    } else drawDiagram();
+      if (wasNarrow && mounted?.kind !== "visit" && (state.selected || mounted?.overview)) openSheet();
+    } else if (mounted?.kind === "visit") renderDetail();
+    else drawDiagram();
   }, 120);
 });
 setInterval(() => {

@@ -250,7 +250,7 @@ details.tech dd { margin:0; overflow-wrap:anywhere; }
 .statecard .stage .media img { max-height:180px; }
 </style>
 </head>
-<body class="shownew">
+<body>
 <div class="ribbon">DESIGN MOCKUP · nothing here is released · invented data · overmAInd 0.4.0 has no attachments, no visit page and no extensions</div>
 <div class="controls" id="controls"></div>
 <div class="stagewrap"><div id="frame" class="frame desktop"></div><aside id="notes"></aside></div>
@@ -519,7 +519,7 @@ const SCENARIOS = [
   ["tests", "Test report (no Jam)"],
   ["states", "State sheet"],
 ];
-const S = { scn: "jam", device: "desktop", page: "run", run: null, visit: null, sel: null, tab: "diagram", sheet: false, loaded: new Set(), compare: false, interact: false, filter: "all", notes: true, mark: true, yaw: -0.62, pitch: 0.38 };
+const S = { scn: "jam", device: "desktop", page: "run", run: null, visit: null, sel: null, tab: "diagram", sheet: false, loaded: new Set(), compare: false, interact: false, filter: "all", notes: false, mark: false, yaw: -0.62, pitch: 0.38 };
 let RUNS = {};
 function setupScenario() {
   RUNS = {};

@@ -15,6 +15,7 @@ import {
   type Step,
   type Visit,
   type Workflow,
+  type WaitAction,
 } from "./model.js";
 import {
   cursor,
@@ -25,7 +26,8 @@ import {
   worklist,
   childCount,
 } from "./frontier.js";
-import { Checks } from "./services.js";
+import { attach, verifyPublication } from "./publications.js";
+import { attempt, Checks, Store } from "./services.js";
 
 const now = () => new Date().toISOString();
 
@@ -311,6 +313,7 @@ function advanceCall(
 export const advance = (session: Session) =>
   Effect.gen(function* () {
     const checks = yield* Checks;
+    const store = yield* Store;
     if (session.displaced?.length) return;
     delete session.blocked;
     // A cycle consisting entirely of checks still yields control to the caller.
@@ -339,11 +342,17 @@ export const advance = (session: Session) =>
         }
         if (!step.check) continue;
         const checked = yield* Effect.either(
-          checks.execute(
-            step.check,
-            visit.inputs,
-            step.namedCheck ? step.outcomes : undefined,
-          ),
+          checks
+            .execute(
+              step.check,
+              visit.inputs,
+              step.namedCheck ? step.outcomes : undefined,
+            )
+            .pipe(
+              Effect.tap((r) =>
+                attempt(() => verifyPublication(store.db, r.publication)),
+              ),
+            ),
         );
         if (checked._tag === "Left") {
           (visit.checkErrors ??= []).push({
@@ -361,6 +370,7 @@ export const advance = (session: Session) =>
           checked.right.outcome,
           checked.right.result,
         );
+        attach(visit, checked.right.publication);
       } catch (e) {
         return yield* Effect.fail(
           e instanceof Problem ? e : new Problem("ADVANCE", String(e)),
@@ -374,7 +384,12 @@ export const advance = (session: Session) =>
 
 // Waiting is reported by the actor performing the work. Observation never
 // guesses whether an agent is running or whether a human has responded.
-export function waitFor(session: Session, token: string, reason: string) {
+export function waitFor(
+  session: Session,
+  token: string,
+  reason: string,
+  action?: WaitAction,
+) {
   const work = worklist(session).find((w) => w.visit.id === token);
   const { visit, run } = work ?? {};
   if (!run || !visit || visit.id !== token || visit.ended || session.finished)
@@ -392,10 +407,16 @@ export function waitFor(session: Session, token: string, reason: string) {
   );
   const waits = (visit.waits ??= []);
   const previous = waits.at(-1);
-  if (previous?.reason === reason && !previous.until) return;
+  if (
+    previous?.reason === reason &&
+    !previous.until &&
+    previous.action?.url === action?.url &&
+    previous.action?.label === action?.label
+  )
+    return;
   const since = now();
   if (previous && !previous.until) previous.until = since;
-  waits.push({ since, reason });
+  waits.push({ since, reason, ...(action && { action }) });
 }
 
 export function report(
@@ -499,6 +520,7 @@ export function view(s: Session, id = s.id, target?: string) {
     transfers: visit.transfers,
     status: wait && !wait.until ? "waiting" : "ready",
     reason: wait?.until ? undefined : wait?.reason,
+    ...(wait?.action && !wait.until && { action: wait.action }),
     step: step.id,
     title: step.title,
     visit: visit.id,

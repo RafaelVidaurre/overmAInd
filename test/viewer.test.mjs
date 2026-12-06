@@ -626,3 +626,76 @@ test("workflows stay readable when run storage cannot be read", async (t) => {
   assert.equal(list.body.length, 6);
   assert.equal((await definition(fresh, ".overmaind/workflows/asset.md")).status, 200);
 });
+
+test("a human opens the exact review and the diagram shows the publication attached to that visit", async (t) => {
+  const { project, state, cli, viewer } = await fixture(t);
+  const bytes = await (await import("sharp")).default({
+    create: { width: 820, height: 440, channels: 3, background: "#527a93" },
+  }).png().toBuffer();
+  const { createHash } = await import("node:crypto");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  await mkdir(join(project, "exports"));
+  await writeFile(join(project, "exports", "draft.png"), bytes);
+  await writeFile(join(project, "document.md"), "# Draft\n\n## Make\n\nWrite.\n\n## Review\n\nRead.\n\n## Revise\n\nRevise.");
+  await writeFile(join(project, ".overmaind/extensions.json"), JSON.stringify({
+    version: 1, enabled: ["tool.json"], exportRoots: ["exports"], toolOrigins: ["https://review.example"],
+  }));
+  await writeFile(join(project, "tool.json"), JSON.stringify({
+    version: 1, id: "studio", capabilities: { "visit-results/v1": { types: { draft: { label: "Draft", presentations: ["image"] } } } },
+  }));
+  const record = {
+    type: "studio/draft", record: "draft/9", title: "First draft", artifacts: [
+      { role: "primary", label: "Drawing", file: "exports/draft.png", mediaType: "image/png", sha256 },
+    ],
+  };
+  await writeFile(join(project, "manifest.json"), JSON.stringify(record));
+  const { receipt } = await cli("artifacts", "stage", "--manifest", "@manifest.json");
+  await writeFile(join(project, "parent.md"), "# Prepare\n\n## Create the document\n\n```flow\ncall: ./document.md\n```\n");
+  const make = await cli("start", "parent.md");
+  const base = await viewer();
+  const api = "/api/runs/" + make.run;
+  const childApi = "/api/runs/" + make.activeRun;
+  const list = (n) => childApi + "/visits/" + n + "/attachments";
+  assert.deepEqual((await getJSON(base, list(1))).body.attachments, []);
+  const review = await cli(...make.command, "--publication", receipt);
+  const url = "https://review.example/#/review/revision-9";
+  await cli("wait", make.run, review.visit, "--claim", review.claim, "--reason", "Decide on this draft",
+    "--publication", receipt, "--relation", "reviewed", "--action-label", "Open review", "--action-url", url);
+  const { runs } = (await getJSON(base, api)).body;
+  const view = runs.find((r) => r.id === make.activeRun);
+  const call = runs.find((r) => r.id === make.run).visits[0];
+  assert.deepEqual(view.visits[1].waiting.action, { label: "Open review", url });
+  assert.equal(view.visits[1].attachmentCount, 1);
+  assert.deepEqual(call.thumbnail, view.visits[1].thumbnail);
+  assert.deepEqual(call.thumbnail.from, { run: make.activeRun, n: 2 });
+  assert.deepEqual((await getJSON(base, api + "/visits/1/attachments")).body.attachments, []);
+  assert.equal((await getJSON(base, "/api/runs")).body[0].attachmentCount, 1);
+  const thumb = await fetch(new URL(view.visits[1].thumbnail.url, base));
+  assert.equal(thumb.headers.get("content-type"), "image/webp");
+  const dimensions = await (await import("sharp")).default(Buffer.from(await thumb.arrayBuffer())).metadata();
+  assert.equal(dimensions.width, 192);
+  const [result] = (await getJSON(base, list(2))).body.attachments;
+  assert.equal(result.relation, "reviewed");
+  assert.deepEqual(result.from, { run: make.activeRun, n: 1 });
+  assert.ok(!JSON.stringify(result).includes(receipt));
+  const content = new URL(result.artifacts[0].url, base);
+  const part = await fetch(content, { headers: { Range: "bytes=3-9" } });
+  assert.equal(part.status, 206);
+  assert.deepEqual(Buffer.from(await part.arrayBuffer()), bytes.subarray(3, 10));
+  const head = await fetch(content, { method: "HEAD" });
+  assert.equal(head.headers.get("content-length"), String(bytes.length));
+  assert.equal((await fetch(content, { headers: { Range: "bytes=9999999-" } })).status, 416);
+  await cli(...review.command, "--leave-unclaimed");
+  const next = (await getJSON(base, api)).body.runs.find((r) => r.id === make.activeRun);
+  assert.equal(next.visits[1].waiting, null);
+  assert.equal(next.visits[2].owner, null);
+  assert.equal((await fetch(new URL(content.pathname.replace("/visits/2/", "/visits/3/"), base))).status, 404);
+  assert.deepEqual((await getJSON(base, list(3))).body.attachments, []);
+  // A corrupt revision stays unavailable even if a valid range was cached earlier.
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(state, (await readdir(state))[0], "runs.sqlite"));
+  try {
+    db.prepare("UPDATE publication_blobs SET bytes = zeroblob(length(bytes)) WHERE sha256 = ?").run(sha256);
+  } finally { db.close(); }
+  assert.equal((await fetch(content, { headers: { Range: "bytes=3-9" } })).status, 409);
+});

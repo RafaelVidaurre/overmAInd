@@ -1,6 +1,6 @@
 # Project extensions and visit results
 
-**Proposed design for overmAInd.** The first extension lets a person open a specific workflow visit and inspect the image or model it produced. The same interface should let a test tool publish a failure report. Both integrations ship and update in the tools that understand the data.
+The first extension lets a person open a specific workflow visit and inspect the image or model it produced. The same interface should let a test tool publish a failure report. Both integrations ship and update in the tools that understand the data.
 
 ## What goes where
 
@@ -17,12 +17,13 @@ Today `Visit.result` is arbitrary JSON. Workflows bind it through `$last`; the C
 
 Give each capability a versioned contract and install it through an explicit project manifest. Ship **visit results v1** first. Add another capability when a second use case needs different host behavior. Routing, agent assignment and database access stay inside core. A CLI, an installed skill and a hand-authored workflow can all use the same publication protocol.
 
-Proposed project file, `.overmaind/extensions.json`:
+Projects enable integrations and authorize export directories in `.overmaind/extensions.json`.
 
 ```json
 {
   "version": 1,
-  "enabled": ["tools/example/overmaind-extension.json"]
+  "enabled": ["tools/example/overmaind-extension.json"],
+  "exportRoots": ["reports"]
 }
 ```
 
@@ -60,7 +61,7 @@ For example, Jam records concept revision A and stages its bytes once. The agent
 
 ### Example integration
 
-These are proposed commands. The tool builds a manifest for one record, checks file hashes against the original evidence, and stages it. A native CLI entry point keeps producers language-independent.
+The tool builds a manifest for one record, checks file hashes against the original evidence, and stages it. A native CLI entry point keeps producers language-independent.
 
 ```json
 {
@@ -80,11 +81,23 @@ overmaind done RUN VISIT --claim CLAIM --outcome retry --result '{"failed":2}' -
 
 In the example, the run still routes on `retry` and downstream work still reads `failed`. Only the report is published. A wrapper such as Jam can generate the manifest and return the normal completion command with the receipt filled in. The person following a workflow need not learn the staging protocol. An extension that publishes nothing contributes no panel.
 
+### Waiting for a human decision
+
+A tool can supply a direct action link when it reports a wait. Configure its exact HTTP or HTTPS origin in `toolOrigins` in the project registry, or in a machine-local `.overmaind/extensions.local.json` containing `{"version":1,"toolOrigins":["https://review.example"]}`. `overmaind init` adds that local file to the project's ignore rules. Any authorized viewer user can follow the link. Keep claims and credentials out of the URL.
+
+```sh
+overmaind wait RUN VISIT --claim CLAIM --reason "Review the report" \
+  --action-url https://review.example/reports/82 --action-label "Review report" \
+  --publication RECEIPT --relation reviewed
+```
+
+The tool that records the decision can complete that same visit with its local claim and `done --leave-unclaimed`. overmAInd evaluates the author's routes and ready mechanical checks, then keeps the next agent visit available for `resume`. Replaying the same decision is idempotent. Tool integrations own delivery and retry of their decisions.
+
 ## Serving and retaining results
 
-- The run overview only needs an attachment count per visit. Load descriptors on selection and bytes on demand. Address a visit in the viewer by its run and stable visit ordinal, which the viewer already exposes. The host resolves that pair to internal IDs. Retrieve individual artifacts through scoped, opaque IDs and verify their membership in that visit. Never accept a browser-supplied filesystem path.
+- The run overview includes an attachment count and a small WebP thumbnail when the visit has an eligible image. Load descriptors on selection and bytes on demand. Address a visit in the viewer by its run and stable visit ordinal, which the viewer already exposes. The host resolves that pair to internal IDs. Retrieve individual artifacts through scoped, opaque IDs and verify their membership in that visit. Never accept a browser-supplied filesystem path.
 - Check the current host protections on every endpoint, including previews and ranged model downloads. Retain the read-only viewer's method, host and origin restrictions. Sniff raster formats and use a local, lazy GLB renderer with external network and companion-file references disabled. Jam can package multi-file models using its existing packing support. Unsupported or oversized formats get metadata and an explicit fallback. Tool links are limited to origins allowed by local configuration and opened on user action. A viewer behind a proxy must get a reachable tool origin or omit the action.
-- Run pruning removes the visit associations. Remove blobs only when no retained visit references them. Use a short-lived staging lease during import/commit, and a collector that rechecks both references and leases under the same coordination lock before removal. A crash before commit leaves retryable or collectable staging data; a crash after commit leaves a complete association and durable bytes. A backup covers SQLite and its adjacent blobs together.
+- Run pruning removes the visit associations. Remove blobs only when no retained visit references them. Use a short-lived staging lease during import/commit, and a collector that rechecks both references and leases under the same coordination lock before removal. A crash before commit leaves retryable or collectable staging data; a crash after commit leaves a complete association and durable bytes. The content-addressed blobs, derived thumbnails and publication metadata live in the same project SQLite database. A consistent database backup includes all of them. Staging refreshes a 24-hour lease. `prune --apply` collects unreferenced publications after this lease expires.
 - Removing an extension preserves recorded titles, types and validated host presentations; a provider-specific action may become unavailable. A missing blob gets a precise unavailable state. Never substitute newer bytes. Old runs with no publications remain readable. Do not silently backfill history from current Jam files. An optional later importer would need an exact historical record and digest.
 
 ## Reader and author contract
@@ -95,7 +108,7 @@ In the example, the run still routes on `retry` and downstream work still reads 
 | --- | --- |
 | Identity and provenance | A publication identifies one immutable tool record revision and its ordered artifacts. Each visit association carries `made`, `supplied` or `reviewed`. The same revision can have different relations on different visits. A stable producer-defined slot identifies an artifact's purpose across revisions, such as `model` or `front-view`. |
 | Pending review | The completing producer can publish a candidate before a separate review visit begins. When a single visit pauses for review of material it produced or received, allow `wait --publication RECEIPT` with the usual claim. Commit the wait and its association atomically; an identical retry reuses both. A subsequent completion preserves that evidence. Display recorded waits and outcomes as historical facts. The current verdict belongs in the originating tool. |
-| Progressive loading | The list and diagram carry counts only. The visit count counts distinct published records; the tree total deduplicates references to the same revision. Supplementary preview and note files stay inside the record. Select a visit for descriptors and bounded previews. Load full-size or 3D bytes on explicit inspection. Opening a workflow definition loads no run media. |
+| Progressive loading | The diagram can display the visit’s thumbnail. The visit count counts distinct published records; the tree total deduplicates references to the same revision. Supplementary preview and note files stay inside the record. Select a visit for descriptors and bounded previews. Load full-size or 3D bytes on explicit inspection. Opening a workflow definition loads no run media. |
 | Model and note roles | A model's optional `preview` is a raster still associated with the same model slot. Jam should supply one. Without it, show title, format, size and the inspection action. A short opt-in plain-text `note` can explain an outcome. Expose bounded note text in the visit detail, never by scanning private results or stdout. |
 | Limits | Begin with proposed ceilings of 20 MiB per raster, 50 MiB per interactive GLB, and 64 KiB of inline text. Enforce separate decoded-pixel, geometry, texture-memory and total request budgets before rendering. Exceeding a preview budget leaves the record inspectable as metadata. Tune defaults with representative phone and desktop fixtures before release. |
 | Nested calls and repeats | Address visits by run ID and ordinal. Label a fork with its public branch name and an item by its ordinal or explicitly published title. Keep arbitrary item inputs private. Pair the previous non-replaced visit of the same step by type and slot. If a pair is ambiguous, offer an explicit choice or omit comparison. The first release needs navigation between visits; the comparison and batch gallery can follow independently. |
@@ -106,13 +119,11 @@ In the example, the run still routes on `retry` and downstream work still reads 
 
 Use the existing TypeScript/Effect services pattern. A registry layer loads manifests once per invocation or viewer configuration change. An artifact store layer stages, resolves and prunes publications. Pass validated receipt metadata to the existing visit completion path. Keep file operations out of migrations. Add public, bounded result DTOs beside the existing viewer DTOs. An `extensions list` diagnostic should explain enabled capabilities, incompatible contracts and conflicts without changing project state.
 
-Prefer an append-only SQLite migration for receipt metadata, visit associations and indexes, with publication bytes in the separate local store. Fence older writers if pruning, backup or replay through an old CLI could strand or lose data. Verify direct upgrades from every released version with an outstanding claim. Contracts use their own major version independent of CLI, plugin-package and storage versions.
+Storage format 3 adds SQLite tables for receipt metadata and content-addressed bytes. Each visit holds its explicit publication references in the existing session transaction. Fence older writers if pruning, backup or replay through an old CLI could strand or lose data. Verify direct upgrades from every released version with an outstanding claim. Contracts use their own major version independent of CLI, plugin-package and storage versions.
 
 ## First implementation slice and acceptance
 
 1. Ship the generic API, CLI and accessible fallback with a plain-text report from an unrelated tool. Prove a one-file Markdown workflow works unchanged with the registry empty.
 2. Add the Jam adapter upstream in furanku-skills. Publish the exact record and its files from the producing step, including prior-to-approval candidates. The current Jam observation adapter returns role and path for settled evidence; that alone cannot identify immutable bytes or make a pending candidate visible. Use Jam's actual record ID and file integrity evidence. Leave verdicts in the Jam catalog.
-3. Verify with two concept revisions, a supplied image, and a GLB on a mesh visit. A parent call leads to the correct child; a sibling branch never shows another branch's output. Desktop and phone load no media until requested. Keyboard users can inspect output and return to the same visit.
+3. Verify with two concept revisions, a supplied image, and a GLB on a mesh visit. A parent call leads to the correct child; a sibling branch never shows another branch's output. Desktop and phone can show thumbnails without fetching original files. Keyboard users can inspect output and return to the same visit.
 4. Exercise duplicate completions, stale claims, unsupported extensions, a missing catalog, corrupt blobs, hostile file content, interrupted imports and concurrent pruning. Upgrade an in-flight pre-extension run and verify history, next step and claim. Ship through the upstream release and skill-install paths, then test in a consumer via the installer.
-
-The scope is design. The running 0.4.0 viewer continues to show visit history and routing; Jam's catalog provides the current asset review.

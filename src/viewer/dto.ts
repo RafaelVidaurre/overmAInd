@@ -22,6 +22,7 @@ export interface RunSummaryDTO {
   current: { run: string; workflow: string; step: string; title: string }[];
   runs: number;
   activeRuns: number;
+  attachmentCount: number;
 }
 
 export interface StepDTO {
@@ -82,7 +83,10 @@ export interface VisitDTO {
   next: string | null;
   superseded: boolean;
   owner: string | null;
-  waiting: { reason: string; since: string } | null;
+  waiting: { reason: string; since: string; action?: { url: string; label: string } } | null;
+  attachmentCount: number;
+  attachmentRevision?: string;
+  thumbnail?: { url: string; label: string; from: { run: string; n: number } };
   waits: number;
   checkFailures: number;
   children: string[];

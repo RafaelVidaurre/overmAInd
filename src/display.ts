@@ -79,6 +79,10 @@ export function display(cmd: string, value: unknown): string {
   if (value.previous != null)
     lines.push("", "Previous result", pretty(value.previous));
   if (value.reason) lines.push("", String(value.reason));
+  if (fields(value.action))
+    lines.push(value.action.label + ": " + value.action.url);
+  if (fields(value.publication))
+    lines.push("Visit results: " + value.publication.route);
   if (Array.isArray(value.outcomes) && value.outcomes.length > 1)
     lines.push("", "Outcomes: " + value.outcomes.join(", "));
   if (Array.isArray(value.command)) {

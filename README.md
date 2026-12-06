@@ -7,19 +7,19 @@ overmAInd is a local CLI for following workflows written in Markdown. An agent i
 With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install the current release:
 
 ```sh
-npx skills add RafaelVidaurre/overmAInd@v0.4.0
+npx skills add RafaelVidaurre/overmAInd@v0.5.0
 ```
 
 Select `overmaind-author`, `overmaind-run`, or both, and choose your agent. Then ask **“Use overmaind-author to create a draft workflow”** or **“Use overmaind-run to follow the draft workflow.”** Each skill includes the built CLI. The first invocation can fetch runtime dependencies into npm's cache. Workflows and run state belong to the project where the agent runs the command.
 
-You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.4.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
+You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.5.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
 
 ### Standalone terminal command
 
 To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.4.0/overmaind-0.4.0.tgz
+npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.5.0/overmaind-0.5.0.tgz
 overmaind --version
 ```
 
@@ -27,9 +27,9 @@ overmaind --version
 
 Choose a tag from the [release notes](https://github.com/RafaelVidaurre/overmAInd/releases). Run the tagged `npx skills add` command again in the same project and select the skills you use. Commit the updated `skills-lock.json` and skill files according to your project's conventions. Teams following the development branch can use `npx skills check` and `npx skills update -p --source RafaelVidaurre/overmAInd`. For a standalone install, repeat the npm install command with the desired release archive.
 
-Each installed skill runs a release-specific CLI archive so npm caches different releases separately. Use its documented command prefix with `--version` to see the active runtime. `overmaind --version` reports the standalone executable on your PATH. Restart a running viewer after updating it.
+Each installed skill runs a release-specific CLI archive so npm caches different releases separately. Use its documented command prefix with `--version` to see the active runtime. `overmaind --version` reports the standalone executable on your PATH. Restart a running viewer after updating it, then refresh any open viewer tabs.
 
-Version 0.4.0 can resume runs created by 0.1.0 through 0.3.0, including their outstanding visit claims. It records which entry point a new run used. Read-only inspection leaves storage untouched. The first successful write or an explicit `overmaind migrate` upgrades storage to format 2. Stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-040).
+Version 0.5.0 can resume runs created by 0.1.0 through 0.4.0, including outstanding visit claims. The first successful write or an explicit `overmaind migrate` upgrades storage to format 3. Stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
 
 ## Use it in your project
 
@@ -194,6 +194,19 @@ A **visit ID** identifies work in history. Its **claim** lets one worker report 
 To hand off, release the visit with a short note describing completed work and artifact locations. A fresh agent calls `resume RUN` on the same machine in the same project. With a custom state directory, pass its location as well. If a process disappears holding a visit, confirm it stopped, inspect `status RUN`, then use `resume RUN --takeover OWNERSHIP --note TEXT`. The previous capability is immediately fenced. An edit that displaces assigned work also requires acknowledgment or takeover. Repeating external side effects is the worker's responsibility; consult the handoff and history first.
 
 Each visit carries its own claim, including a second visit to the same step after a loop. A repeated successful submission recovers its continuation if that grant is still current. Claims have no clock-based expiry.
+
+## Results and human review
+
+An integration can publish specific files on a visit. The run diagram displays a thumbnail when a result has an image or model preview. Open it to inspect the recorded revision. A parent workflow can show a thumbnail from a child, and selecting it opens the child visit that supplied it.
+
+A waiting visit can offer a button that opens the exact item in its review tool. The tool records the person's decision and reports the outcome on the original visit. The diagram then updates live. For integrations, the handoff consists of two commands:
+
+```sh
+overmaind wait RUN VISIT --claim KEY --reason "Waiting for a decision" --action-label "Open review" --action-url URL
+overmaind done RUN VISIT --claim KEY --outcome OUTCOME --result JSON --leave-unclaimed
+```
+
+The integration keeps the claim in its local service, retries delivery if interrupted, and leaves the next step available to an agent. The viewer opens the URL only when its origin is enabled in the project. Integrations can attach evidence with `--publication RECEIPT` on either command. See the [extension protocol](docs/design/extensions.md) for staging, registration and retention.
 
 ## Live viewer
 

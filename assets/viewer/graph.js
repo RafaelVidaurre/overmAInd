@@ -26,6 +26,8 @@ const PAD_B = 12;
 const GAP_ROW = 34;
 const GAP_SIDE = 22;
 const GAP_SAT = 12;
+/** A run's latest published thumbnail, drawn at the foot of its step card. */
+export const THUMB = { w: 88, h: 66, gap: 8 };
 
 export function wrap(text, chars, max) {
   const lines = [];
@@ -79,11 +81,12 @@ function assignLanes(buses) {
 
 /**
  * @param wf {steps, edges, starts}
- * @param opts {width, compact, called(file) => title}
+ * @param opts {width, compact, called(file) => title, media: Set of step IDs with a thumbnail}
  */
 export function layoutWorkflow(wf, opts = {}) {
   const compact = Boolean(opts.compact);
   const called = opts.called ?? ((file) => file);
+  const media = opts.media ?? new Set();
   const steps = wf.steps;
   const byId = new Map(steps.map((s) => [s.id, s]));
   const outgoing = new Map();
@@ -190,8 +193,9 @@ export function layoutWorkflow(wf, opts = {}) {
           ? s.forks.map((f) => f.name).join(", ")
           : "";
     const call = callTitle ? wrap("↳ " + callTitle, sumChars, 1)[0] : null;
-    const h = PAD_T + KIND_H + 5 + title.length * TITLE_LH + (summary.length ? 3 + summary.length * SUM_LH : 0) + (call ? 6 + SUM_LH : 0) + PAD_B;
-    return { title, summary, call, h };
+    const thumb = media.has(s.id);
+    const h = PAD_T + KIND_H + 5 + title.length * TITLE_LH + (summary.length ? 3 + summary.length * SUM_LH : 0) + (call ? 6 + SUM_LH : 0) + (thumb ? THUMB.gap + 4 + THUMB.h : 0) + PAD_B;
+    return { title, summary, call, thumb, h };
   };
 
   const nodes = [];

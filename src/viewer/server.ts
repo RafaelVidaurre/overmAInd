@@ -15,9 +15,13 @@ const TYPES: Record<string, string> = {
   "index.html": "text/html; charset=utf-8",
   "app.js": "text/javascript; charset=utf-8",
   "graph.js": "text/javascript; charset=utf-8",
+  "ui.js": "text/javascript; charset=utf-8",
+  "visit.js": "text/javascript; charset=utf-8",
+  "model.js": "text/javascript; charset=utf-8",
   "app.css": "text/css; charset=utf-8",
   "icon.svg": "image/svg+xml",
 };
+const ATTACHMENT_ROUTE = /^\/api\/runs\/([a-f0-9-]+)\/visits\/([1-9]\d*)\/attachments(?:\/([a-f0-9]{64})\/(thumbnail|(?:0|[1-9]\d*)\/content))?$/;
 const MAX_STREAMS = 32;
 const POLL_MS = 400;
 const HEARTBEAT_MS = 15000;
@@ -53,7 +57,7 @@ function hostname(header: string | undefined) {
 }
 
 export function startViewer(options: ViewerOptions) {
-  const reader = new RunReader(options.database);
+  const reader = new RunReader(options.database, options.project);
   const catalog = new WorkflowCatalog(options.project);
   const assets = new Map<string, Buffer>();
   for (const name of Object.keys(TYPES))
@@ -151,6 +155,27 @@ export function startViewer(options: ViewerOptions) {
     }
   };
 
+  const serveAttachment = (req: IncomingMessage, res: ServerResponse, visit: RegExpExecArray) => {
+    const [, run, ordinal, id, file] = visit;
+    const n = Number(ordinal);
+    if (!id) {
+      const data = reader.attachments(run, n);
+      return data ? json(res, 200, data) : json(res, 404, { error: "NOT_FOUND" });
+    }
+    const content = reader.content(run, n, id, file === "thumbnail" ? file : parseInt(file, 10), req.method === "HEAD", req.headers.range);
+    if (!content) return json(res, 404, { error: "NOT_FOUND" });
+    const { mediaType, size, bytes, range } = content;
+    if (content.unsatisfied) return send(res, 416, "", "text/plain", { "Content-Range": "bytes */" + size });
+    const inline = /^(image\/(png|jpeg|webp|gif)|model\/gltf-binary|text\/plain)$/.test(mediaType);
+    const headers: Record<string, string> = {
+      "Content-Length": String(range ? range.end - range.start + 1 : size),
+      "Content-Disposition": inline ? "inline" : "attachment",
+    };
+    if (file !== "thumbnail") headers["Accept-Ranges"] = "bytes";
+    if (range) headers["Content-Range"] = `bytes ${range.start}-${range.end}/${size}`;
+    return send(res, range ? 206 : 200, bytes ?? "", inline ? mediaType : "application/octet-stream", headers);
+  };
+
   const handle = (req: IncomingMessage, res: ServerResponse) => {
     const host = hostname(req.headers.host);
     if (!host || !allowed.has(host))
@@ -173,6 +198,8 @@ export function startViewer(options: ViewerOptions) {
       if (path === "/api/workflows" || path.startsWith("/api/workflows/"))
         return workflows(res, path);
       if (path === "/api/runs") return json(res, 200, reader.list());
+      const attachment = ATTACHMENT_ROUTE.exec(path);
+      if (attachment) return serveAttachment(req, res, attachment);
       if (path.startsWith("/api/runs/")) {
         const session = reader.session(
           decodeURIComponent(path.slice("/api/runs/".length)),
@@ -207,7 +234,7 @@ export function startViewer(options: ViewerOptions) {
       }
       return json(res, 404, { error: "NOT_FOUND" });
     } catch (error) {
-      if (error instanceof Problem && (error.code === "UNSUPPORTED_STORAGE_FORMAT" || error.code === "STORAGE_MIGRATION_REQUIRED"))
+      if (error instanceof Problem && (error.code === "UNSUPPORTED_STORAGE_FORMAT" || error.code === "STORAGE_MIGRATION_REQUIRED" || error.code === "DAMAGED_PUBLICATION"))
         return json(res, 409, {error: error.code, message: error.message});
       // Internal details such as paths and SQL errors stay on this machine.
       return json(res, 500, {

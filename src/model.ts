@@ -81,6 +81,16 @@ export interface Workflow {
   revision: string;
 }
 
+export type Relation = "made" | "supplied" | "reviewed";
+export interface PublicationRef {
+  receipt: string;
+  relation: Relation;
+}
+export interface WaitAction {
+  label: string;
+  url: string;
+}
+
 export interface Visit {
   id: string;
   step: string;
@@ -92,8 +102,16 @@ export interface Visit {
   owner?: { label: string; since: string; epoch: string; digest: string };
   transfers?: { at: string; from: string; to?: string; note: string }[];
   continuation?: string;
+  leftUnclaimed?: true;
+  publications?: PublicationRef[];
+  completionPublication?: PublicationRef;
   instructions: string;
-  waits?: { since: string; reason: string; until?: string }[];
+  waits?: {
+    since: string;
+    reason: string;
+    action?: WaitAction;
+    until?: string;
+  }[];
   started: string;
   ended?: string;
   result?: Json;
