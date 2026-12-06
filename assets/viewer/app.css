@@ -382,6 +382,33 @@ code { font-family: var(--mono); font-size: .9em; }
 .now-more > summary .chev { margin-left: 0; }
 .now-rest { display: grid; gap: 8px; }
 .page.intro .now-card.big { animation: settle .5s var(--ease); }
+/* A finished or stopped run: one compact link to what it produced. */
+.now-card.result {
+  grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; width: 100%; max-width: 640px;
+  padding: 10px 12px 10px 14px; color: inherit; text-decoration: none; box-shadow: var(--shadow-1);
+  transition: border-color .18s, box-shadow .18s, background-color .18s;
+}
+.now-card.result.empty { grid-template-columns: auto minmax(0, 1fr); padding: 12px 16px 12px 18px; }
+.now-card.result .now-thumb { width: 72px; height: 54px; margin: 0; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
+.now-card.result .now-thumb img { transition: transform .3s var(--ease); }
+.now-card.result .now-body { gap: 1px; }
+.result-kicker { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .01em; }
+.result-name { font-size: 16px; font-weight: 650; letter-spacing: -.01em; line-height: 1.3; color: var(--text); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.now-card.result.empty h2 { font-size: 15px; }
+.result-meta { display: flex; min-width: 0; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.result-meta > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.result-meta time { flex: none; }
+.result-icon { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--finished); background: color-mix(in srgb, var(--finished) 12%, transparent); }
+.now.idle .result-icon { color: var(--muted); background: var(--surface-2); }
+.result-icon .i { width: 18px; height: 18px; }
+.result-go { display: inline-flex; align-items: center; gap: 4px; padding: 6px 8px 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--muted); transition: color .18s, background-color .18s; }
+.result-go .i { width: 15px; height: 15px; transition: transform .18s var(--ease); }
+a.now-card.result:hover { border-color: var(--faint); box-shadow: var(--shadow-2); }
+a.now-card.result:hover .result-go { color: var(--text); background: var(--surface-2); }
+a.now-card.result:hover .result-go .i { transform: translateX(2px); }
+a.now-card.result:hover .now-thumb img { transform: scale(1.04); }
+a.now-card.result:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-l); }
+a.now-card.result:active { transform: translateY(1px); }
 @keyframes settle { from { opacity: 0; transform: translateY(-6px) scale(.995); } }
 
 /* ---------- Inspector panel ---------- */
@@ -814,6 +841,11 @@ pre.report { margin: 0; padding: 14px 16px; font-family: var(--mono); font-size:
   .now-card.big .now-act { grid-column: 1 / -1; justify-content: stretch; }
   .now-card.big .now-act > * { flex: 1; min-height: 42px; }
   .now-why { -webkit-line-clamp: 1; }
+  .now-card.result { max-width: none; gap: 12px; padding: 10px; }
+  .now-card.result .now-thumb { width: 64px; height: 48px; }
+  .result-name { font-size: 15px; }
+  .result-go { padding: 6px; }
+  .result-go-label { display: none; }
   .tabs { display: flex; gap: 2px; margin: 0 12px 8px; padding: 3px; border-radius: 11px; background: var(--surface-2); border: 1px solid var(--line); }
   .tabs button { flex: 1; border: 0; background: transparent; padding: 6px 10px; border-radius: 8px; cursor: pointer; color: var(--muted); font-weight: 600; font-size: 13px; min-height: 34px; transition: background-color .18s, color .18s; }
   .tabs button[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
@@ -877,4 +909,5 @@ html[data-nav="back"]::view-transition-new(root) { animation-name: vt-in-left; }
   .graph .node .orbit, .activity::after { display: none; }
   .graph .node.current.w-processing .box { stroke: var(--w); }
   .activity { background: color-mix(in srgb, var(--w) 45%, transparent); }
+  a.now-card.result:hover .now-thumb img, a.now-card.result:hover .result-go .i, a.now-card.result:active { transform: none; }
 }

@@ -355,7 +355,15 @@ function latestThumb(sess, run) {
   walk(run);
   if (!best) return null;
   const from = best.v.thumbnail.from && typeof best.v.thumbnail.from.run === "string" ? best.v.thumbnail.from : { run: best.run.id, n: best.v.n };
-  return { url: best.v.thumbnail.url, label: best.v.thumbnail.label || "Attachment", href: visitHref(from.run, from.n) };
+  return { url: best.v.thumbnail.url, label: best.v.thumbnail.label || "Attachment", href: visitHref(from.run, from.n), at: best.v.ended ?? best.v.started, step: ownerVisit(sess, run, best.run, best.v) };
+}
+
+/** The visit of `run` that a nested visit belongs to: the step a reader would name. */
+function ownerVisit(sess, run, inner, v) {
+  let r = inner;
+  while (r && r.parent && r.parent !== run.id) r = sess.runs.find((x) => x.id === r.parent);
+  if (r === run) return v;
+  return r ? liveVisits(run).findLast((x) => x.children.includes(r.id)) ?? null : null;
 }
 
 function thumbImg(url, alt = "", cls = "thumb") {
@@ -899,28 +907,51 @@ function renderNow() {
   const items = frontier(sess, run);
   const el = mounted.now;
   if (!items.length) {
-    const last = liveVisits(run).at(-1);
-    const thumb = latestThumb(sess, run);
     el.className = "now " + (status === "finished" ? "finished" : "idle");
-    el.replaceChildren(
-      h(
-        "div",
-        { class: "now-card" },
-        thumb ? h("a", { class: "now-thumb", href: thumb.href, "aria-label": "Open " + thumb.label }, thumbImg(thumb.url, thumb.label)) : null,
-        h(
-          "div",
-          { class: "now-body" },
-          h("p", { class: "now-state" }, dot(status === "finished" ? "finished" : "idle"), h("span", { text: status === "finished" ? "Finished" : STATUS_LABEL[status] ?? status }), last?.ended ? time(last.ended, " · ") : null),
-          h("h2", { text: status === "finished" ? (thumb ? thumb.label : "All steps are done") : "No step is open" }),
-        ),
-        thumb ? h("a", { class: "btn", href: thumb.href }, h("span", { text: "Open result" }), icon("next")) : null,
-      ),
-    );
+    el.replaceChildren(resultCard(sess, run, status));
     return;
   }
   const [first, ...rest] = items;
   el.className = "now w-" + first.status;
   el.replaceChildren(...[nowCard(first, run, true), rest.length ? disclose("now-more:" + run.id, "Also open · " + rest.length, h("div", { class: "now-rest" }, rest.map((f) => nowCard(f, run, false))), { cls: "now-more" }) : null].filter(Boolean));
+}
+
+/**
+ * A run with nothing open shows what it produced. The header already names the
+ * run's status, so the card names the result: one link to the exact attempt
+ * that published it, or a plain line when nothing was published.
+ */
+function resultCard(sess, run, status) {
+  const last = liveVisits(run).at(-1);
+  const res = latestThumb(sess, run);
+  const done = status === "finished";
+  if (!res) {
+    return h(
+      "div",
+      { class: "now-card result empty" },
+      h("span", { class: "result-icon", "aria-hidden": "true" }, icon(done ? "check" : "info")),
+      h(
+        "div",
+        { class: "now-body" },
+        h("h2", { text: done ? "All steps are done" : "No step is open" }),
+        last ? h("p", { class: "result-meta" }, h("span", { text: (done ? "Last step: " : "Stopped after ") + last.title }), last.ended ? h("span", { class: "sep", text: "\u00a0·\u00a0" }) : null, last.ended ? time(last.ended) : null) : null,
+      ),
+    );
+  }
+  const from = res.step?.title;
+  return h(
+    "a",
+    { class: "now-card result", href: res.href, "aria-label": (done ? "Open the result, " : "Open the latest result, ") + res.label + (from ? ", from " + from : "") },
+    h("span", { class: "now-thumb" }, thumbImg(res.url, "")),
+    h(
+      "span",
+      { class: "now-body" },
+      h("span", { class: "result-kicker", text: done ? "Result" : "Latest result" }),
+      h("span", { class: "result-name", text: res.label }),
+      from || res.at ? h("span", { class: "result-meta" }, from ? h("span", { class: "result-from", text: "from " + from }) : null, from && res.at ? h("span", { class: "sep", text: "\u00a0·\u00a0" }) : null, res.at ? time(res.at) : null) : null,
+    ),
+    h("span", { class: "result-go", "aria-hidden": "true" }, h("span", { class: "result-go-label", text: "Open" }), icon("next")),
+  );
 }
 
 function nowCard(f, focus, big) {
