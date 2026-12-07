@@ -58,6 +58,7 @@ export const ICONS = {
   home: "M4 11l8-7 8 7M6 9.5V20h12V9.5",
   info: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 11v5M12 7.8v.01",
   runs: "M4 6.5h3M4 12h3M4 17.5h3M10 6.5h10M10 12h10M10 17.5h10",
+  reuse: "M12 3.5l8 4-8 4-8-4zM4 12l8 4 8-4M4 16.5l8 4 8-4",
 };
 
 // Workflow icons an author may name in a workflow's `icon`, and the colors
@@ -96,6 +97,32 @@ export function workflowIcon(wf, cls = "") {
     "span",
     { class: "wf-icon c-" + color + (cls ? " " + cls : ""), "aria-hidden": "true" },
     s("svg", { viewBox: "0 0 24 24", class: "i" }, s("path", { d: WORKFLOW_ICONS[name] })),
+  );
+}
+
+/**
+ * The glyph a reusable step's author chose with `icon`, from the workflow
+ * icon names, or null for none or an unknown name.
+ */
+export function authoredGlyph(entry) {
+  const name = typeof entry?.icon === "string" ? entry.icon.trim().toLowerCase() : "";
+  return Object.hasOwn(WORKFLOW_ICONS, name) ? WORKFLOW_ICONS[name] : null;
+}
+
+/**
+ * A reusable step's tile. Its author's `icon` and `iconColor` work as on a
+ * workflow card. Without an icon, a neutral mark still tells the kinds
+ * apart: stacked layers for a reused agent step, a tick for an automatic
+ * check. A file that cannot be read shows a warning.
+ */
+export function stepIcon(entry, cls = "") {
+  const broken = !entry || entry.problem || !entry.kind;
+  const color = typeof entry?.iconColor === "string" ? entry.iconColor.trim().toLowerCase() : "";
+  const d = broken ? ICONS.alert : (authoredGlyph(entry) ?? (entry.kind === "check" ? ICONS.check : ICONS.reuse));
+  return h(
+    "span",
+    { class: "wf-icon step-icon" + (broken ? " broken" : WORKFLOW_COLORS.includes(color) ? " c-" + color : "") + (cls ? " " + cls : ""), "aria-hidden": "true" },
+    s("svg", { viewBox: "0 0 24 24", class: "i" }, s("path", { d })),
   );
 }
 
@@ -142,6 +169,65 @@ export function browseWorkflows(entries, { category = null, query = "" } = {}) {
   const within = (w, c) => (c === OTHER ? !categoriesOf(w).length : categoriesOf(w).some((x) => key(x) === key(c)));
   const shown = library.filter((w) => (active === null || within(w, active)) && matches(w));
   return { categories, other: categories.length ? other : 0, active, items: shown, total: library.length, internal: entries.filter(isInternal).filter(matches).sort(byTitle) };
+}
+
+/** The browse filter for reusable steps directly in `.overmaind/steps` or outside it. */
+export const NO_FOLDER = "~none";
+
+/** The folder part of a project-relative path, or "" at the project root. */
+export const folderOf = (file) => (file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "");
+
+/** A reusable step's folder under `.overmaind/steps`, which groups it; null when it has none. */
+export const stepFolder = (entry) => (entry.name?.includes("/") ? folderOf(entry.name) : null);
+
+/**
+ * What the Reusable steps page lists: every reusable step once, by title.
+ * A folder under `.overmaind/steps` or a search narrows it.
+ */
+export function browseSteps(entries, { folder = null, query = "" } = {}) {
+  const title = (e) => e.title ?? e.name ?? e.file;
+  const all = [...entries].sort((a, b) => title(a).localeCompare(title(b)));
+  const counts = new Map();
+  for (const e of all) {
+    const f = stepFolder(e);
+    if (f !== null) counts.set(f, (counts.get(f) ?? 0) + 1);
+  }
+  const folders = [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name));
+  const none = all.filter((e) => stepFolder(e) === null).length;
+  const active = folder === null ? null : folder === NO_FOLDER ? (none && folders.length ? NO_FOLDER : null) : counts.has(folder) ? folder : null;
+  const q = query.trim().toLowerCase();
+  const matches = (e) => !q || [e.title, e.name, e.file, e.summary].some((t) => typeof t === "string" && t.toLowerCase().includes(q));
+  const within = (e) => active === null || (active === NO_FOLDER ? stepFolder(e) === null : stepFolder(e) === active);
+  return { folders, none: folders.length ? none : 0, active, items: all.filter((e) => within(e) && matches(e)), total: all.length };
+}
+
+/** A project-relative file as a workflow in `fromDir` names it: `use` and `call` paths are relative to their file. */
+export function relativePath(fromDir, file) {
+  const from = fromDir ? fromDir.split("/") : [];
+  const to = file.split("/");
+  let i = 0;
+  while (i < from.length && i < to.length - 1 && from[i] === to[i]) i++;
+  return [...from.slice(i).map(() => ".."), ...to.slice(i)].join("/");
+}
+
+/**
+ * A step heading that uses a reusable step from a workflow in `fromDir`. It
+ * binds exactly the declared inputs, each left empty with its description
+ * beside it, and routes every outcome of a step with more than one.
+ */
+export function useSnippet(def, fromDir) {
+  const oneLine = (t) => t.replace(/\s+/g, " ").trim();
+  const lines = ["## " + (def.title ?? "Step title"), "", "```flow", "use: " + relativePath(fromDir, def.file)];
+  if (def.inputs?.length) {
+    lines.push("with:");
+    for (const i of def.inputs) lines.push("  " + i.name + ":" + (i.description ? "  # " + oneLine(i.description) : ""));
+  }
+  lines.push("```");
+  if (def.outcomes.length > 1) {
+    lines.push("", "| Outcome | Next step |", "| --- | --- |");
+    for (const o of def.outcomes) lines.push("| " + o.name + " | [Next step](#next-step) |");
+  }
+  return lines.join("\n");
 }
 
 export const icon = (name, cls = "") =>

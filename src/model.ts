@@ -47,6 +47,8 @@ export interface Step {
   outcomes: string[];
   /** Author's description of when each outcome is reported. */
   outcomeNotes?: Record<string, string>;
+  /** Author's description of the bindings supplied to a reusable step. */
+  inputNotes?: Record<string, string>;
   routes: Record<string, string>;
   bindings?: Fields;
   check?: string[];

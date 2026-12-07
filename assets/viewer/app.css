@@ -220,7 +220,8 @@ code { font-family: var(--mono); font-size: .9em; }
 .live[data-state="live"] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .live[data-state="offline"] i { background: var(--blocked); }
 .live[data-state="offline"] { color: var(--blocked); font-weight: 600; }
-.back { margin-left: -8px; display: none; }
+/* The top bar's Back. Scoped: route arrowheads in the map carry a `back` class too. */
+.topbar .back { margin-left: -8px; display: none; }
 .topnav { display: flex; align-items: center; gap: 2px; margin-left: 14px; }
 .topnav a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; font-size: 13.5px; font-weight: 600; color: var(--muted); text-decoration: none; white-space: nowrap; }
 .topnav a:hover { color: var(--text); background: var(--surface-2); }
@@ -268,6 +269,15 @@ code { font-family: var(--mono); font-size: .9em; }
 .crumbs a { text-decoration: none; border-radius: 6px; padding: 1px 2px; }
 .crumbs a:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .crumbs .sep { color: var(--line-2); }
+/* The page head's way back: quiet, always first, and beside the breadcrumbs when a page has them. */
+.head-nav { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.head-nav .crumbs { min-width: 0; }
+.head-nav.with-crumbs .crumbs { padding-left: 10px; border-left: 1px solid var(--line); }
+.page-back { margin: -4px 0 -4px -6px; padding: 4px 8px 4px 4px; text-decoration: none; min-width: 0; flex: 0 1 auto; max-width: min(46ch, 60%); }
+.head-nav.back-only .page-back { max-width: 100%; }
+.page-back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-back:focus-visible { color: var(--text); }
+.home > .head-nav { margin-bottom: -16px; }
 .title-row { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
 .title-row h1 { font-size: 22px; font-weight: 650; letter-spacing: -.022em; line-height: 1.2; min-width: 0; overflow-wrap: anywhere; }
 .title-row h1:focus { outline: none; }
@@ -999,15 +1009,90 @@ pre.report { margin: 0; padding: 14px 16px; font-family: var(--mono); font-size:
 .more.tech .link-button { justify-self: start; }
 .side-stack { display: grid; gap: 12px; padding-top: 6px; }
 
+/* ---------- Reusable steps ---------- */
+.nav-short { display: none; }
+/* A reusable step's tile takes its author's icon and color like a workflow card; unadorned, it stays neutral gray. */
+.step-icon.broken { --tint: var(--blocked-soft); --ink: var(--blocked); }
+.pill-link .step-icon .i, .reuse-link .step-icon .i { color: inherit; width: 12px; height: 12px; }
+.steps-intro { max-width: 72ch; font-size: 14.5px; }
+.steps-intro a { color: var(--text); text-underline-offset: 3px; }
+.wf-meta .unused, .step-meta .unused { font-style: italic; }
+/* From a workflow's step to the reusable step it uses. */
+.reuse-link { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; text-decoration: none; font-size: 13px; color: var(--muted); background: color-mix(in srgb, var(--k-agent) 7%, var(--surface)); border: 1px solid color-mix(in srgb, var(--k-agent) 22%, var(--line)); }
+.reuse-link:hover { border-color: color-mix(in srgb, var(--k-agent) 45%, var(--line)); color: var(--text); }
+.reuse-link > .i { width: 16px; height: 16px; flex: none; }
+.reuse-link .rl-text { flex: 1; min-width: 0; }
+.reuse-link b { color: var(--text); font-weight: 650; }
+.reuse-link .rl-go { width: 14px; height: 14px; color: var(--muted); }
+/* A reusable step's page: purpose and contract first, its uses beside. */
+.step-doc { gap: 26px; }
+.step-head { display: grid; gap: 8px; }
+.step-head .title-row h1 { font-size: 26px; font-weight: 700; letter-spacing: -.028em; }
+.step-meta { color: var(--muted); font-size: 13.5px; }
+.step-lede { font-size: 15px; max-width: 72ch; overflow-wrap: anywhere; }
+.step-lede code, .step-terms code { background: var(--surface-2); padding: 0 5px; border-radius: 5px; font-size: .9em; }
+.step-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 400px); gap: 28px 40px; align-items: start; }
+.step-main, .step-side { display: grid; gap: 26px; min-width: 0; align-content: start; }
+.step-cols.solo { grid-template-columns: minmax(0, 560px); }
+.step-cols.solo .step-main { display: none; }
+.step-sec { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.step-contract { padding: 18px 20px; border-radius: var(--r-l); background: var(--surface); border: 1px solid var(--line); gap: 20px; }
+.step-block { display: grid; gap: 10px; }
+.step-terms { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 9px 16px; margin: 0; font-size: 13.5px; }
+.step-terms dt { font-weight: 600; }
+.step-terms dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.step-prose { padding: 18px 20px; border-radius: var(--r-l); border: 1px solid var(--line); background: var(--surface); }
+.step-prose .prose { font-size: 14px; max-width: 76ch; }
+.sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.use-groups, .use-list, .use-routes { list-style: none; margin: 0; padding: 0; }
+.use-groups { display: grid; gap: 16px; }
+.use-group { display: grid; gap: 6px; }
+.use-wf { display: inline-flex; align-items: center; gap: 7px; justify-self: start; max-width: 100%; font-size: 12.5px; font-weight: 600; color: var(--muted); text-decoration: none; border-radius: 6px; padding: 1px 4px 1px 0; }
+.use-wf:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.use-wf span { overflow-wrap: anywhere; }
+.use-list { display: grid; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); overflow: hidden; }
+.use { display: grid; gap: 4px; padding: 10px 12px; }
+.use + .use { border-top: 1px solid var(--line); }
+.use-step { display: flex; align-items: center; gap: 10px; text-decoration: none; border-radius: 6px; margin: -2px -4px; padding: 2px 4px; }
+.use-title { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.use-open { display: inline-flex; align-items: center; gap: 2px; flex: none; font-size: 12px; font-weight: 600; color: var(--accent); opacity: .75; }
+.use-open .i { width: 14px; height: 14px; }
+.use-step:hover .use-title { text-decoration: underline; text-underline-offset: 3px; }
+.use-step:hover .use-open, .use-step:focus-visible .use-open { opacity: 1; }
+.use-routes { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--muted); }
+.use-routes li { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.use-routes .outcome { font-size: 11.5px; padding: 0 6px; }
+.use-routes .i { width: 13px; height: 13px; color: var(--faint); flex: none; }
+.use-routes .end { font-style: italic; }
+.use .more.caller-inputs { margin-top: 0; }
+.step-extras { gap: 0; }
+.step-extras .more:last-child { border-bottom: 1px solid var(--line); }
+.snippet-where { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.snippet-folder { min-width: 0; max-width: 100%; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-family: var(--mono); font-size: 12.5px; }
+.snippet-folder:focus-visible { outline: 2px solid var(--sel); outline-offset: 1px; }
+
 /* ---------- Narrow screens ---------- */
 @media (max-width: 899px) {
-  .back { display: inline-grid; }
+  /* The top bar's Back stands in for the page head's on a phone. */
+  .app[data-back] .topbar .back { display: inline-grid; }
+  .nav-long { display: none; }
+  .nav-short { display: inline; }
+  /* One column: what it is, where it is used, then how it works. */
+  .step-cols { display: flex; flex-direction: column; align-items: stretch; gap: 24px; }
+  .step-main, .step-side { display: contents; }
+  .step-contract { order: 1; }
+  .step-uses { order: 2; }
+  .step-instructions { order: 3; }
+  .step-extras { order: 4; }
+  .step-contract, .step-prose { padding: 14px 16px; }
+  .head-nav.back-only { display: none; }
+  .head-nav .page-back { display: none; }
+  .head-nav.with-crumbs .crumbs { padding-left: 0; border-left: 0; }
   .brand .wordmark { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .topbar { gap: 6px; }
   .topnav { margin-left: auto; }
   .topnav a { padding: 6px 8px; font-size: 13px; }
   .live { margin-left: 4px; }
-  .app[data-view="home"] .back { display: none; }
   .app:not([data-view="home"]) .brand .wordmark { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .app:not([data-view="home"]) .project::before { display: none; }
   .app:not([data-view="home"]) .project { margin-left: -2px; }

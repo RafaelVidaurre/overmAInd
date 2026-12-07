@@ -197,6 +197,19 @@ export function startViewer(options: ViewerOptions) {
         return json(res, 200, { name: basename(options.project) });
       if (path === "/api/workflows" || path.startsWith("/api/workflows/"))
         return workflows(res, path);
+      if (path === "/api/steps") return json(res, 200, catalog.listSteps());
+      if (path.startsWith("/api/steps/")) {
+        let file: string;
+        try {
+          file = decodeURIComponent(path.slice("/api/steps/".length));
+        } catch {
+          file = "";
+        }
+        const definition = catalog.stepDefinition(file);
+        return definition
+          ? json(res, 200, definition)
+          : json(res, 404, { error: "NOT_FOUND", message: "No reusable step in this project has that path." });
+      }
       if (path === "/api/runs") return json(res, 200, reader.list());
       const attachment = ATTACHMENT_ROUTE.exec(path);
       if (attachment) return serveAttachment(req, res, attachment);

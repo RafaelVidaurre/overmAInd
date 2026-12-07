@@ -693,6 +693,57 @@ with: {sketch: "drafts/a.png"}
 
 });
 
+test("the first result stays available across alternate starts and subsequent visits", async (t) => {
+  const { cli, write } = await fixture(t);
+  await write("opening.md", `# Open a record
+
+\`\`\`flow
+starts:
+  direct: {at: open, inputs: []}
+  import: {at: adopt, inputs: []}
+\`\`\`
+
+## Open
+
+Open a record.
+
+| Outcome | Next step |
+| --- | --- |
+| done | [Read](#read) |
+
+## Adopt
+
+Adopt a record.
+
+| Outcome | Next step |
+| --- | --- |
+| done | [Read](#read) |
+
+## Read
+
+\`\`\`flow
+with: {original: $first.record, preceding: $last.record}
+\`\`\`
+
+Read both references.
+
+| Outcome | Next step |
+| --- | --- |
+| again | [Open](#open) |
+| done | [Finish](#end) |
+`);
+  const complete = (visit, ...flags) =>
+    cli("done", visit.run, visit.visit, "--claim", visit.claim, ...flags);
+  for (const [start, record] of [["direct", "first"], ["import", "imported"]]) {
+    const opening = await cli("start", "opening.md", "--start", start);
+    const first = await complete(opening, "--result", JSON.stringify({ record }));
+    assert.deepEqual(first.inputs, { original: record, preceding: record });
+    const retry = await complete(first, "--outcome", "again");
+    const second = await complete(retry, "--result", '{"record":"second"}');
+    assert.deepEqual(second.inputs, { original: record, preceding: "second" });
+  }
+});
+
 test("a start must supply every input its reachable steps read", async (t) => {
   const { cli, write, project } = await fixture(t);
   await mkdir(join(project, ".overmaind/workflows"), { recursive: true });

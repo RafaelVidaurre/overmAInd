@@ -184,6 +184,39 @@ export interface DefinitionStepDTO extends StepDTO {
   with: { name: string; value: string }[];
 }
 
+export interface StepUseDTO {
+  file: string;
+  title: string | null;
+  step: string;
+  stepTitle: string;
+}
+
+export interface ReusableStepUseDTO extends StepUseDTO {
+  with: { name: string; value: string }[];
+  routes: { outcome: string; to: string | null; toTitle: string | null }[];
+}
+
+export interface ReusableStepEntryDTO {
+  file: string;
+  /** Author's optional icon and color names, as on a workflow card. */
+  icon?: string;
+  iconColor?: string;
+  name: string | null;
+  title: string | null;
+  summary: string;
+  kind: "agent" | "check" | null;
+  workflowCount: number;
+  problem: string | null;
+}
+
+export interface ReusableStepDefinitionDTO extends ReusableStepEntryDTO {
+  instructions: BlockDTO[];
+  inputs: { name: string; description: string | null }[] | null;
+  outcomes: { name: string; description: string | null }[];
+  check: string[] | null;
+  uses: ReusableStepUseDTO[];
+}
+
 export interface WorkflowDefinitionDTO {
   file: string;
   icon?: string;
@@ -203,7 +236,7 @@ export interface WorkflowDefinitionDTO {
   /** Titles of workflows this one calls, by project-relative file. */
   called: Record<string, string>;
   /** Discoverable workflows with a step that calls this one. */
-  callers: { file: string; title: string | null; step: string; stepTitle: string }[];
+  callers: StepUseDTO[];
   /** The file itself could not be parsed. */
   error: string | null;
   /** Parsed, but validation of calls or bindings failed. */

@@ -215,10 +215,53 @@ const stepKeys = [
   "select",
   "start",
 ];
-const sharedKeys = ["outcomes", "check"];
+const sharedKeys = ["inputs", "outcomes", "check", "icon", "iconColor"];
+
+/**
+ * An author's optional icon and color for a workflow card or a reusable
+ * step. They are names the viewer looks up, so any well-formed name is
+ * accepted and an unknown one falls back there. Appearance never reaches a
+ * step's execution or its signature.
+ */
+function appearance(icon: unknown, iconColor: unknown) {
+  requireThat(
+    icon === undefined || (typeof icon === "string" && /^[a-z][a-z0-9-]{0,31}$/i.test(icon.trim())),
+    "icon must be an icon name.",
+  );
+  requireThat(
+    iconColor === undefined || (typeof iconColor === "string" && /^[a-z][a-z0-9-]{0,31}$/i.test(iconColor.trim())),
+    "iconColor must be a color name.",
+  );
+  return {
+    ...(typeof icon === "string" ? { icon: icon.trim().toLowerCase() } : {}),
+    ...(typeof iconColor === "string" ? { iconColor: iconColor.trim().toLowerCase() } : {}),
+  };
+}
+
+function behavior(checkValue: unknown, outcomeValue: unknown, defaults: string[]) {
+  const check = checkValue === undefined ? undefined : strings(checkValue, "check");
+  requireThat(!check || check.length > 0, "Empty check command");
+  const namedCheck = check && outcomeValue !== undefined ? true : undefined;
+  const declared = described(outcomeValue, "outcomes");
+  const outcomes = check && !namedCheck
+    ? ["pass", "fail"]
+    : names(declared?.names ?? defaults, "outcomes");
+  return { check, namedCheck, outcomes, outcomeNotes: declared?.notes };
+}
+
+interface ReusableStep extends ReturnType<typeof behavior> {
+  title: string;
+  instructions: string;
+  inputs?: string[];
+  inputNotes?: Record<string, string>;
+  /** Viewer appearance only; never copied onto a workflow's step. */
+  icon?: string;
+  iconColor?: string;
+}
 
 export class Library {
   private cache = new Map<string, Workflow>();
+  private reusable = new Map<string, ReusableStep>();
   // Reusable step files by workflow and step ID. Kept beside the parsed
   // definition so stored workflows and their revisions stay unchanged.
   private shared = new Map<string, Map<string, string>>();
@@ -245,15 +288,54 @@ export class Library {
   }
 
   files(): string[] {
-    const dir = resolve(this.root, ".overmaind/workflows");
+    return this.markdownFiles(".overmaind/workflows");
+  }
+
+  stepFiles(): string[] {
+    return this.markdownFiles(".overmaind/steps");
+  }
+
+  private markdownFiles(dir: string): string[] {
     try {
-      return readdirSync(dir, { recursive: true, withFileTypes: true })
+      return readdirSync(resolve(this.root, dir), { recursive: true, withFileTypes: true })
         .filter((e) => e.isFile() && e.name.endsWith(".md"))
         .map((e) => this.path("", resolve(e.parentPath, e.name)))
         .sort();
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw e;
+    }
+  }
+
+  /** Read the same step definition for workflow authoring and discovery. */
+  loadStep(file: string): ReusableStep {
+    const cached = this.reusable.get(file);
+    if (cached) return cached;
+    try {
+      const source = doc(readFileSync(resolve(this.root, file), "utf8"));
+      requireThat(
+        !source.nodes.some(routeTable),
+        "Route shared outcomes in the calling workflow.",
+      );
+      const meta = config(source.nodes, sharedKeys);
+      const inputs = meta.inputs === undefined ? undefined : inputList(meta.inputs);
+      const step: ReusableStep = {
+        title: source.title,
+        instructions: source.text(source.nodes.filter((node) => !configBlock(node))),
+        inputs: inputs?.inputs,
+        inputNotes: inputs?.notes,
+        ...behavior(meta.check, meta.outcomes, ["done"]),
+        ...appearance(meta.icon, meta.iconColor),
+      };
+      requireThat(step.outcomes.length > 0, "Declare at least one outcome.");
+      requireThat(step.instructions || step.check, "Provide instructions or a check.");
+      this.reusable.set(file, step);
+      return step;
+    } catch (e) {
+      throw new Problem(
+        "DEFINITION",
+        file + ": " + (e instanceof Error ? e.message : e),
+      );
     }
   }
 
@@ -348,7 +430,7 @@ export class Library {
     const steps = heads.map((offset, index): Step => {
       const title = toString(nodes[offset]);
       const body = nodes.slice(offset + 1, heads[index + 1]);
-      let meta = config(body, stepKeys);
+      const meta = config(body, stepKeys);
       const id = meta.id ?? slug(title);
       requireThat(
         typeof id === "string" && id.length && slug(id) === id && id !== "end",
@@ -380,6 +462,7 @@ export class Library {
       let instructions = text(
         body.filter((n) => !configBlock(n) && !routeTable(n)),
       );
+      let reused: ReusableStep | undefined;
       if (meta.use !== undefined) {
         requireThat(
           !instructions &&
@@ -388,19 +471,16 @@ export class Library {
             ": shared instructions and outcomes belong in the referenced file.",
         );
         const path = this.path(dirname(file), meta.use);
-        const source = doc(readFileSync(resolve(this.root, path), "utf8"));
-        requireThat(
-          !source.nodes.some(routeTable),
-          path + ": route shared outcomes in the calling workflow.",
-        );
-        const base = config(source.nodes, sharedKeys);
-        meta = { ...meta, ...base };
-        instructions = source.text(source.nodes.filter((n) => !configBlock(n)));
+        reused = this.loadStep(path);
+        instructions = reused.instructions;
         shared.set(id, path);
       }
-      const check =
-        meta.check === undefined ? undefined : strings(meta.check, "check");
-      requireThat(!check || check.length > 0, "Empty check command");
+      const routeNames = Object.keys(routes);
+      const { check, namedCheck, outcomes, outcomeNotes } = reused ?? behavior(
+        meta.check,
+        meta.outcomes,
+        routeNames.length ? routeNames : ["done"],
+      );
       requireThat(
         !(check && meta.call !== undefined),
         "A step cannot both check and call.",
@@ -465,18 +545,6 @@ export class Library {
           (call && !each && typeof select === "string" && select.length > 0),
         "select needs a single call and an output name.",
       );
-      const routeNames = Object.keys(routes);
-      const namedCheck =
-        check && meta.outcomes !== undefined ? true : undefined;
-      const declared = described(meta.outcomes, "outcomes");
-      const outcomes =
-        check && !namedCheck
-          ? ["pass", "fail"]
-          : names(
-              declared?.names ??
-                (routeNames.length && !meta.use ? routeNames : ["done"]),
-              "outcomes",
-            );
       requireThat(outcomes.length > 0, id + ": invalid outcomes.");
       requireThat(
         (!call && !fork) || select || outcomes.length === 1,
@@ -492,6 +560,17 @@ export class Library {
         instructions || check || call || fork,
         id + ": provide instructions, a check or a workflow call.",
       );
+      let bindings = meta.with === undefined ? undefined : object(meta.with, "with");
+      if (reused?.inputs) {
+        const supplied = Object.keys(bindings ?? {});
+        requireThat(
+          supplied.length === reused.inputs.length &&
+            reused.inputs.every((name) => supplied.includes(name)),
+          id + ": bind exactly the inputs of " + shared.get(id) + ": " +
+            (reused.inputs.join(", ") || "(none)"),
+        );
+        bindings ??= {};
+      }
       return {
         id,
         title,
@@ -505,10 +584,10 @@ export class Library {
         fork,
         parallel,
         select,
-        bindings:
-          meta.with === undefined ? undefined : object(meta.with, "with"),
+        bindings,
         start: startName(meta.start, id),
-        ...(declared?.notes ? { outcomeNotes: declared.notes } : {}),
+        ...(outcomeNotes ? { outcomeNotes } : {}),
+        ...(reused?.inputNotes ? { inputNotes: reused.inputNotes } : {}),
       };
     });
     requireThat(
@@ -539,14 +618,7 @@ export class Library {
       startBy === undefined || (startBy === "inputs" && starts),
       "startBy: inputs requires named starts.",
     );
-    requireThat(
-      icon === undefined || (typeof icon === "string" && /^[a-z][a-z0-9-]{0,31}$/i.test(icon.trim())),
-      "icon must be an icon name.",
-    );
-    requireThat(
-      iconColor === undefined || (typeof iconColor === "string" && /^[a-z][a-z0-9-]{0,31}$/i.test(iconColor.trim())),
-      "iconColor must be a color name.",
-    );
+    const look = appearance(icon, iconColor);
     const from = (first: string) => {
       const reachable = new Set<string>();
       const pending = [first];
@@ -601,8 +673,7 @@ export class Library {
       ...(notes ? { inputNotes: notes } : {}),
       ...(starts ? { starts } : {}),
       ...(startBy === "inputs" ? { startBy } : {}),
-      ...(typeof icon === "string" ? { icon: icon.trim().toLowerCase() } : {}),
-      ...(typeof iconColor === "string" ? { iconColor: iconColor.trim().toLowerCase() } : {}),
+      ...look,
       ...(categories.length ? { categories } : {}),
       ...(internal === true ? { internal } : {}),
       outputs,

@@ -12,7 +12,7 @@ A run and its history are local to the machine where it starts. Workflow definit
 
 ## Authoring a workflow
 
-One Markdown file is sufficient to define and run a complete workflow, including its local steps and routes. Authors can reference a shared step or another workflow when they want reuse.
+One Markdown file is sufficient to define and run a complete workflow, including its local steps and routes. Authors can reference reusable steps or call other workflows.
 
 Ordinary steps run in document order. When a step branches, the workflow gives each branch an explicit destination. A destination can point to an earlier step to form a loop. The [revision workflow](examples/revise-a-draft.md) illustrates this rule. Its headings and routing table are executable notation.
 

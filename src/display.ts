@@ -48,6 +48,12 @@ export function display(cmd: string, value: unknown): string {
           )
           .join("\n") || "No runs in this project."
       );
+    if (cmd === "steps")
+      return showRows(
+        value.filter(fields).map((step) => ({ ...step, name: step.name ?? step.file })),
+        "name",
+        "description",
+      ) || "No reusable steps in this project.";
   }
   if (!fields(value) || typeof value.status !== "string") return pretty(value);
   const lines = [

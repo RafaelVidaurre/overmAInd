@@ -1,7 +1,13 @@
 // Layout for a workflow diagram. Pure: the viewer and the tests both use it.
 //
-// Steps keep the author's document order as a vertical spine. Routes are
-// drawn by what they mean rather than by a general graph layout:
+// Two layouts share one output shape. The layered layout (layered()) puts
+// steps on parallel paths side by side in rows and is used whenever the
+// canvas is wide enough for its cards at a readable width. The stacked
+// layout (stacked()) keeps one step per row for narrower canvases.
+//
+// In the stacked layout steps keep the author's document order as a vertical
+// spine. Routes are drawn by what they mean rather than by a general graph
+// layout:
 //   next   the following step on the spine: a short stem between cards
 //   side   a step only reached from one step and always returning to it is
 //          drawn indented under that step, with a short out-and-back hook
@@ -26,6 +32,9 @@ const GAP_ROW = 30;
 const GAP_SIDE = 18;
 const GAP_SAT = 10;
 const GAP_COL = 10; // between alternatives sharing a row
+const PORT = 16; // between routes on one side of a card
+/** Height a card needs for `n` routes on one side, PORT apart. */
+const portsHeight = (n) => (n > 1 ? 22 + (n - 1) * PORT : 0);
 /** A run's latest published thumbnail, drawn at the right of its step card. */
 export const THUMB = { w: 56, h: 42, pad: 8 };
 
@@ -62,8 +71,31 @@ export function routeLabel(outcomes, max = 11) {
   if (!outcomes.length) return "";
   const text = outcomes.join(", ");
   if (text.length <= max) return text;
+  if (outcomes.length === 1) return text.slice(0, max - 1) + "…";
   const first = outcomes[0].length > max - 3 ? outcomes[0].slice(0, max - 4) + "…" : outcomes[0];
   return outcomes.length > 1 ? first + " +" + (outcomes.length - 1) : first;
+}
+
+// Cards carry a title, an optional one-line status (run pages) and an
+// optional thumbnail. Everything else lives in the inspector. A narrow card
+// drops the kind icon and allows a third title line.
+function cardText(s, w, { media, status, column = false }) {
+  const tight = w < 160;
+  const thumb = media.has(s.id) && !tight;
+  const textW = w - (tight ? 24 : 46) - (thumb ? THUMB.w + THUMB.pad : 0) - 10;
+  const titleChars = Math.max(10, Math.floor(textW / 7.6));
+  const title = wrap(s.title || s.id, titleChars, tight || w < 200 || (column && w < 240) || (thumb && textW < 160) ? 3 : 2);
+  const line = status.get(s.id);
+  const statusLine = line ? wrap(line, Math.max(12, Math.floor(textW / 7)), 2) : null;
+  const text = PAD_T + title.length * TITLE_LH + (statusLine ? statusLine.length * (STATUS_LH - 1) : 0) + PAD_B - 3;
+  const h = Math.max(text, thumb ? THUMB.h + 2 * THUMB.pad : 0, 44);
+  return { title, status: statusLine, thumb, h, tight };
+}
+
+/** A declared start card: what a person has in hand, in one or two lines. */
+function startText(st, w, lines = 2) {
+  const title = wrap(st.description ?? st.name, Math.max(10, Math.floor((w - 40) / 6.9)), lines);
+  return { title, h: 12 + title.length * 17 + 10 };
 }
 
 // Interval lanes: buses whose row spans overlap get different lanes.
@@ -139,6 +171,585 @@ function alternatives(wf, spine, i, { sides, incoming, outgoing, declared }) {
  *   status: Map of step ID to a one-line status shown on the card}
  */
 export function layoutWorkflow(wf, opts = {}) {
+  if (opts.noAlternatives) return stacked(wf, opts);
+  return layered(wf, opts) ?? stacked(wf, opts);
+}
+
+const LABEL_CH = 6.6; // average width of an outcome label character
+const TRACK = 10; // between horizontal runs sharing one gap
+const LANE = 10; // between loop rails in the left gutter
+
+/**
+ * The layered layout. Steps sit in rows by how far into the workflow they
+ * come: each step is one row below the furthest step that moves on to it, and
+ * a path only a start leads into ends just above where it joins the rest.
+ * Steps on parallel paths therefore share rows side by side, and paths that
+ * part and meet again read as separate lanes between the step they leave
+ * and the step they reach.
+ *
+ * Moving on is drawn from the bottom of a card to the top of the next. A
+ * route that skips rows runs in a lane of its own beside the steps it skips,
+ * and routes to one step share that lane. Going back (a loop) runs in the
+ * left gutter as before. Rows are ordered to keep routes from crossing, and
+ * each card lines up with the cards it connects to; long routes give way to
+ * cards, so a sequence of steps stays one straight column.
+ *
+ * Every card shares one width, from the titles of the workflow, so columns
+ * line up. Rows with more cards than fit narrow only their own cards. A
+ * canvas too narrow for that at a readable width gets the stacked layout:
+ * this returns null.
+ */
+function layered(wf, opts) {
+  const compact = Boolean(opts.compact);
+  const media = opts.media ?? new Set();
+  const status = opts.status ?? new Map();
+  const width = opts.width ?? 640;
+  const steps = wf.steps;
+  const byId = new Map(steps.map((s) => [s.id, s]));
+  const index = new Map(steps.map((s, i) => [s.id, i]));
+  const declared = wf.starts.some((s) => s.name !== null);
+  const startId = (st) => (st.name === null ? "@start" : "@start:" + st.name);
+  const starts = new Map(wf.starts.map((st) => [startId(st), st]));
+  const known = (id) => byId.has(id) || starts.has(id) || id === END;
+  const edges = wf.edges.filter((e) => known(e.from) && known(e.to));
+  const isBack = (e) => e.loop || (!isStart(e.from) && e.to !== END && index.get(e.to) <= index.get(e.from));
+  const forward = edges.filter((e) => !isBack(e));
+  const loops = edges.filter(isBack);
+  const fwdIn = new Map();
+  const fwdOut = new Map();
+  for (const e of forward) {
+    (fwdOut.get(e.from) ?? fwdOut.set(e.from, []).get(e.from)).push(e);
+    (fwdIn.get(e.to) ?? fwdIn.set(e.to, []).get(e.to)).push(e);
+  }
+
+  // Rows. Document order is already an order in which every step comes after
+  // the steps that move on to it, since a route to an earlier step is a loop.
+  const rank = new Map();
+  for (const s of steps) {
+    let r = 0;
+    for (const e of fwdIn.get(s.id) ?? []) if (!isStart(e.from)) r = Math.max(r, rank.get(e.from) + 1);
+    rank.set(s.id, r);
+  }
+  // A path that only a start leads into, up to where it parts or joins the
+  // rest, ends just above the step where it joins, so it runs beside the
+  // path it joins instead of above it.
+  const leadIn = new Set();
+  const single = (id) => (fwdOut.get(id) ?? []).length === 1;
+  for (const s of steps) if ((fwdIn.get(s.id) ?? []).every((e) => isStart(e.from) || (leadIn.has(e.from) && single(e.from)))) leadIn.add(s.id);
+  for (const s of [...steps].reverse()) {
+    if (!leadIn.has(s.id)) continue;
+    const next = (fwdOut.get(s.id) ?? []).filter((e) => e.to !== END).map((e) => rank.get(e.to));
+    if (next.length) rank.set(s.id, Math.max(rank.get(s.id), Math.min(...next) - 1));
+  }
+  for (const [id, st] of starts) rank.set(id, byId.has(st.at) ? rank.get(st.at) - 1 : -1);
+  const toEnd = forward.filter((e) => e.to === END);
+  if (toEnd.length) rank.set(END, Math.max(...toEnd.map((e) => rank.get(e.from))) + 1);
+  const low = Math.min(...rank.values());
+  for (const [id, r] of rank) rank.set(id, r - low);
+  const R = Math.max(...rank.values()) + 1;
+
+  // Graph of rows: a route that skips rows passes through a waypoint in each
+  // row between. Routes to one step share their waypoints, so they share a lane.
+  const info = new Map(); // id -> {kind, rank}
+  for (const s of steps) info.set(s.id, { kind: "step", rank: rank.get(s.id) });
+  for (const id of starts.keys()) info.set(id, { kind: "start", rank: rank.get(id) });
+  if (toEnd.length) info.set(END, { kind: "end", rank: rank.get(END) });
+  const up = new Map();
+  const down = new Map();
+  const link = (a, b) => {
+    (down.get(a) ?? down.set(a, new Set()).get(a)).add(b);
+    (up.get(b) ?? up.set(b, new Set()).get(b)).add(a);
+  };
+  const via = (to, r) => {
+    const id = "\u0000" + to + "\u0000" + r;
+    if (!info.has(id)) info.set(id, { kind: "via", rank: r, to });
+    return id;
+  };
+  const chains = new Map();
+  for (const e of forward) {
+    const path = [e.from];
+    for (let r = rank.get(e.from) + 1; r < rank.get(e.to); r++) path.push(via(e.to, r));
+    path.push(e.to);
+    for (let i = 1; i < path.length; i++) link(path[i - 1], path[i]);
+    chains.set(e.id, path);
+  }
+  const isVia = (id) => info.get(id).kind === "via";
+
+  // Order within rows: document order, then barycentre sweeps, keeping the
+  // order with the fewest crossings. On a tie, a step with a loop goes left,
+  // nearer the gutter its loop runs in, and a lane goes right of the steps.
+  const looped = new Set(loops.flatMap((e) => [e.from, e.to]));
+  const key = (id) => {
+    const n = info.get(id);
+    if (n.kind === "step") return index.get(id);
+    if (n.kind === "start") return (index.get(starts.get(id).at) ?? 0) - 0.5;
+    if (n.kind === "end") return Infinity;
+    return (index.get(n.to) ?? steps.length) - 0.25;
+  };
+  let rows = Array.from({ length: R }, () => []);
+  for (const [id, n] of info) rows[n.rank].push(id);
+  rows.forEach((list) => list.sort((a, b) => key(a) - key(b)));
+  const pos = new Map();
+  const reindex = () => rows.forEach((list) => list.forEach((id, i) => pos.set(id, i)));
+  reindex();
+  const crossingsBetween = (r) => {
+    const segs = [];
+    for (const u of rows[r]) for (const v of down.get(u) ?? []) segs.push([pos.get(u), pos.get(v)]);
+    let c = 0;
+    for (let i = 0; i < segs.length; i++)
+      for (let j = i + 1; j < segs.length; j++) if ((segs[i][0] - segs[j][0]) * (segs[i][1] - segs[j][1]) < 0) c++;
+    return c;
+  };
+  const crossings = () => rows.slice(0, -1).reduce((c, _, r) => c + crossingsBetween(r), 0);
+  const tie = (id) => (looped.has(id) ? -1 : 0) + (isVia(id) ? 1 : 0);
+  const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+  let best = rows.map((l) => [...l]);
+  let fewest = crossings();
+  for (let it = 0; it < 8; it++) {
+    const downward = it % 2 === 0;
+    for (let k = 1; k < R; k++) {
+      const r = downward ? k : R - 1 - k;
+      const near = downward ? up : down;
+      const bary = new Map(rows[r].map((id) => [id, near.get(id)?.size ? mean([...near.get(id)].map((n) => pos.get(n))) : pos.get(id)]));
+      rows[r].sort((a, b) => bary.get(a) - bary.get(b) || tie(a) - tie(b) || pos.get(a) - pos.get(b));
+      rows[r].forEach((id, i) => pos.set(id, i));
+    }
+    const c = crossings();
+    if (c <= fewest) {
+      fewest = c;
+      best = rows.map((l) => [...l]);
+    }
+  }
+  rows = best;
+  reindex();
+  // A step with a loop goes first in its row when that adds no crossing,
+  // so its loop leaves from its side straight into the gutter.
+  for (let r = 0; r < R; r++)
+    for (const id of [...rows[r]].filter((x) => looped.has(x))) {
+      const at = rows[r].indexOf(id);
+      if (at === 0) continue;
+      const before = crossings();
+      rows[r].splice(at, 1);
+      rows[r].unshift(id);
+      reindex();
+      if (crossings() > before) {
+        rows[r].splice(0, 1);
+        rows[r].splice(at, 0, id);
+        reindex();
+      }
+    }
+  const side = (id) => pos.get(id) === 0 && info.get(id).kind === "step";
+
+  // Loops: one rail per destination in the left gutter, as in the stacked layout.
+  const busMap = new Map();
+  for (const e of loops) {
+    const bus = busMap.get(e.to) ?? { to: e.to, routes: [], lo: Infinity, hi: -Infinity };
+    bus.routes.push(e);
+    bus.lo = Math.min(bus.lo, rank.get(e.from), rank.get(e.to));
+    bus.hi = Math.max(bus.hi, rank.get(e.from), rank.get(e.to));
+    busMap.set(e.to, bus);
+  }
+  const buses = [...busMap.values()];
+  const lanes = assignLanes(buses);
+  const busOf = (e) => busMap.get(e.to);
+  // Ports on a card's left side: the rail into it on top, then the loops it
+  // reports, inner rails first so their arms cross no other rail.
+  const leftPorts = new Map();
+  for (const id of info.keys()) {
+    if (!side(id)) continue;
+    const list = [];
+    if (busMap.has(id)) list.push({ kind: "in", bus: busMap.get(id) });
+    for (const e of loops.filter((x) => x.from === id).sort((a, b) => busOf(a).lane - busOf(b).lane)) list.push({ kind: "out", edge: e });
+    if (list.length) leftPorts.set(id, list);
+  }
+  const sideLabels = loops.filter((e) => side(e.from) && e.outcomes.length).map((e) => routeLabel(e.outcomes));
+  const LZ = sideLabels.length ? Math.ceil(Math.max(...sideLabels.map((t) => t.length)) * LABEL_CH) + 12 : 0;
+  const gutter = lanes ? LZ + 8 + (lanes - 1) * LANE + M : 0;
+
+  // Card widths. One width for the workflow: wide enough for most titles on
+  // one line, within bounds; a row with more cards than fit narrows its own.
+  const [lo, hi] = compact ? [150, 260] : [200, 300];
+  const minCard = compact ? 136 : 160;
+  const GAP = compact ? 18 : 32; // between cards in a row
+  const VIA = compact ? 14 : 22; // between a lane and a card
+  const natural = steps.map((s) => (s.title || s.id).length * 7.6 + 56 + (media.has(s.id) ? THUMB.w + THUMB.pad : 0)).sort((a, b) => a - b);
+  const typical = natural.length ? natural[Math.floor((natural.length - 1) * 0.75)] : lo;
+  const standard = Math.ceil(Math.min(hi, Math.max(lo, typical)) / 10) * 10;
+  // A lane whose route is labelled where it enters keeps room for the label
+  // before whatever comes next in its row.
+  const labelRoom = new Map();
+  for (const e of forward) {
+    const at = chains.get(e.id)[1];
+    if (isVia(at) && e.outcomes.length) labelRoom.set(at, Math.max(labelRoom.get(at) ?? 0, Math.ceil(routeLabel(e.outcomes).length * LABEL_CH) + 14));
+  }
+  const sep = (a, b) => Math.max(isVia(a) || isVia(b) ? VIA : GAP, labelRoom.get(a) ?? 0);
+
+  const attempt = (avail) => {
+    const W = new Map();
+    for (const list of rows) {
+      const cards = list.filter((id) => info.get(id).kind === "step" || (info.get(id).kind === "start" && declared));
+      let seps = 0;
+      for (let i = 1; i < list.length; i++) seps += sep(list[i - 1], list[i]);
+      const fixed = list.reduce((a, id) => a + (info.get(id).kind === "end" ? 72 : info.get(id).kind === "start" && !declared ? 12 : 0), 0);
+      const w = cards.length ? Math.min(standard, Math.floor((avail - seps - fixed) / cards.length)) : 0;
+      if (cards.length && w < minCard) return null;
+      for (const id of list) {
+        const kind = info.get(id).kind;
+        W.set(id, kind === "via" ? 0 : kind === "end" ? 72 : kind === "start" && !declared ? 12 : w);
+      }
+    }
+    // Place: each row packed and centred, then sweeps move each card toward
+    // the cards it connects to, most connected first. Lanes give way to cards.
+    const X = new Map();
+    for (const list of rows) {
+      let total = 0;
+      list.forEach((id, i) => (total += W.get(id) + (i ? sep(list[i - 1], id) : 0)));
+      let x = Math.round((avail - total) / 2);
+      list.forEach((id, i) => {
+        if (i) x += sep(list[i - 1], id);
+        X.set(id, x);
+        x += W.get(id);
+      });
+    }
+    const centre = (id) => X.get(id) + W.get(id) / 2;
+    const place = (r, near) => {
+      const list = rows[r];
+      const placed = new Set();
+      const prio = (id) => (isVia(id) ? 0 : 1 + (near.get(id)?.size ?? 0));
+      const order = list.map((_, i) => i).sort((a, b) => prio(list[b]) - prio(list[a]) || a - b);
+      for (const i of order) {
+        const id = list[i];
+        const ns = [...(near.get(id) ?? [])];
+        const cards = ns.filter((n) => !isVia(n));
+        if (ns.length) {
+          let delta = Math.round(mean((cards.length ? cards : ns).map(centre)) - W.get(id) / 2) - X.get(id);
+          if (delta > 0) {
+            let edge = X.get(id) + W.get(id);
+            let room = null;
+            for (let j = i + 1; j < list.length && room === null; j++) {
+              edge += sep(list[j - 1], list[j]);
+              if (placed.has(list[j])) room = X.get(list[j]) - edge;
+              else edge += W.get(list[j]);
+            }
+            delta = Math.min(delta, Math.max(0, room ?? avail - edge));
+            X.set(id, X.get(id) + delta);
+            for (let j = i + 1; j < list.length; j++) {
+              const min = X.get(list[j - 1]) + W.get(list[j - 1]) + sep(list[j - 1], list[j]);
+              if (X.get(list[j]) >= min) break;
+              X.set(list[j], min);
+            }
+          } else if (delta < 0) {
+            let edge = X.get(id);
+            let room = null;
+            for (let j = i - 1; j >= 0 && room === null; j--) {
+              edge -= sep(list[j], list[j + 1]);
+              if (placed.has(list[j])) room = edge - (X.get(list[j]) + W.get(list[j]));
+              else edge -= W.get(list[j]);
+            }
+            delta = -Math.min(-delta, Math.max(0, room ?? edge));
+            X.set(id, X.get(id) + delta);
+            for (let j = i - 1; j >= 0; j--) {
+              const max = X.get(list[j + 1]) - sep(list[j], list[j + 1]) - W.get(list[j]);
+              if (X.get(list[j]) <= max) break;
+              X.set(list[j], max);
+            }
+          }
+        }
+        placed.add(id);
+      }
+    };
+    for (let it = 0; it < 4; it++) {
+      for (let r = 1; r < R; r++) place(r, up);
+      for (let r = R - 2; r >= 0; r--) place(r, down);
+    }
+    for (let r = 1; r < R; r++) place(r, up);
+    return { W, X, centre };
+  };
+
+  // Heights, rows and the gaps between them.
+  const build = (avail) => {
+    const placed = attempt(avail);
+    if (!placed) return null;
+    const { W, X, centre } = placed;
+    const nodes = new Map();
+    const H = new Array(R).fill(0);
+    for (const [id, n] of info) {
+      const w = W.get(id);
+      let item;
+      if (n.kind === "step") {
+        const s = byId.get(id);
+        const m = cardText(s, w, { media, status, column: rows[n.rank].length > 1 });
+        item = { id, role: "step", step: s, x: X.get(id), w, ...m, h: Math.max(m.h, portsHeight(leftPorts.get(id)?.length ?? 0)) };
+      } else if (n.kind === "start") {
+        const st = starts.get(id);
+        item = declared
+          ? { id, role: "start", x: X.get(id), w, ...startText(st, w, w < 240 ? 3 : 2), name: st.name, inputs: st.inputs }
+          : { id, role: "start", x: X.get(id), w: 12, h: 12, name: null, inputs: st.inputs ?? [] };
+      } else if (n.kind === "end") item = { id, role: "end", x: X.get(id), w: 72, h: 28 };
+      else continue;
+      item.rank = n.rank;
+      nodes.set(id, item);
+      H[n.rank] = Math.max(H[n.rank], item.h);
+    }
+    const node = (id) => nodes.get(id);
+    // Each loop rail runs just left of the rows it spans, clear of the rails
+    // beside it, shortest rails nearest the cards.
+    const rowMin = rows.map((list) => Math.min(...list.map((id) => X.get(id))));
+    const railed = [];
+    for (const bus of [...buses].sort((a, b) => a.hi - a.lo - (b.hi - b.lo) || a.lo - b.lo)) {
+      let x = Math.min(...rowMin.slice(bus.lo, bus.hi + 1)) - LZ - 8;
+      while (railed.some((o) => !(bus.hi < o.lo || bus.lo > o.hi) && Math.abs(o.x - x) < LANE)) x -= LANE;
+      bus.x = x;
+      railed.push(bus);
+    }
+    const laneX = (bus) => bus.x;
+
+    // Port heights on the left sides, filled once rows have their y.
+    // Runs through the gaps between rows: g is the gap below row g; -1 is above row 0.
+    const gaps = new Map();
+    const gap = (g) => gaps.get(g) ?? gaps.set(g, { runs: [], arrive: false, depart: false }).get(g);
+    const hops = new Map(); // "u\u0001v" -> run
+    for (const [, path] of chains)
+      for (let i = 1; i < path.length; i++) {
+        const k = path[i - 1] + "\u0001" + path[i];
+        if (hops.has(k)) continue;
+        const [a, b] = [path[i - 1], path[i]];
+        const run = { x1: centre(a), x2: centre(b), keys: ["s:" + a, "t:" + b], g: info.get(a).rank };
+        // Cards that nearly line up are joined by a straight route, leaving
+        // off-centre from a card with one way on, or arriving off-centre at
+        // a card with one way in.
+        const within = (x, id) => x >= X.get(id) + 16 && x <= X.get(id) + W.get(id) - 16;
+        if (Math.abs(run.x1 - run.x2) < 16 && !isVia(a) && !isVia(b)) {
+          if (down.get(a).size === 1 && within(run.x2, a)) run.x1 = run.x2;
+          else if (up.get(b).size === 1 && within(run.x1, b)) run.x2 = run.x1;
+        }
+        hops.set(k, run);
+        gap(run.g).runs.push(run);
+      }
+    const loopRuns = new Map(); // edge id -> {exit, entry}
+    const entries = new Map(); // bus target -> run
+    const ex = (id) => node(id).x + 14;
+    for (const e of loops) {
+      const bus = busOf(e);
+      const lx = laneX(bus);
+      const out = {};
+      if (!side(e.from)) {
+        out.exit = { x1: ex(e.from), x2: lx, keys: ["x:" + e.id], g: rank.get(e.from) };
+        gap(out.exit.g).runs.push(out.exit);
+        if (e.outcomes.length) gap(out.exit.g).depart = true;
+      }
+      if (!side(e.to)) {
+        if (!entries.has(e.to)) {
+          const run = { x1: lx, x2: ex(e.to), keys: ["l:" + e.to], g: rank.get(e.to) - 1 };
+          entries.set(e.to, run);
+          gap(run.g).runs.push(run);
+        }
+        out.entry = entries.get(e.to);
+      }
+      loopRuns.set(e.id, out);
+    }
+    // Outcome labels: beside the arrow into the next row, unless another
+    // labelled route arrives at the same point; then beside where it leaves,
+    // unless that point is shared too; then on its horizontal run.
+    const labelAt = new Map(); // edge id -> "arrive" | "depart" | "run"
+    const firstRun = (e) => hops.get(chains.get(e.id)[0] + "\u0001" + chains.get(e.id)[1]);
+    const labelled = forward.filter((e) => e.outcomes.length);
+    for (const e of labelled) {
+      const run = firstRun(e);
+      const others = labelled.filter((o) => o !== e && firstRun(o).g === run.g);
+      const arriveShared = others.some((o) => Math.abs(firstRun(o).x2 - run.x2) < 1);
+      const departShared = others.some((o) => o.from === e.from);
+      const where = !arriveShared ? "arrive" : !departShared ? "depart" : "run";
+      labelAt.set(e.id, where);
+      if (where === "arrive") gap(run.g).arrive = true;
+      if (where === "depart") gap(run.g).depart = true;
+    }
+    // Tracks: runs that share a card end share a track; others that overlap
+    // get their own.
+    for (const [g, gp] of gaps) {
+      const parent = new Map();
+      const find = (k) => {
+        while (parent.has(k) && parent.get(k) !== k) k = parent.get(k);
+        return k;
+      };
+      const turning = gp.runs.filter((run) => Math.abs(run.x1 - run.x2) >= 1);
+      for (const run of turning) {
+        const roots = run.keys.map(find);
+        for (const k of roots.slice(1)) parent.set(k, roots[0]);
+      }
+      const groups = new Map();
+      for (const run of turning) {
+        const k = find(run.keys[0]);
+        const grp = groups.get(k) ?? { lo: Infinity, hi: -Infinity, runs: [] };
+        grp.lo = Math.min(grp.lo, run.x1, run.x2);
+        grp.hi = Math.max(grp.hi, run.x1, run.x2);
+        grp.runs.push(run);
+        groups.set(k, grp);
+      }
+      const tracks = [];
+      for (const grp of [...groups.values()].sort((a, b) => a.lo - b.lo)) {
+        let t = 0;
+        while ((tracks[t] ?? []).some((o) => !(grp.hi + 6 < o.lo || grp.lo - 6 > o.hi))) t++;
+        (tracks[t] ??= []).push(grp);
+        for (const run of grp.runs) run.track = t;
+      }
+      gp.tracks = tracks.length;
+      gp.top = gp.depart ? 26 : 14;
+      const base = g === -1 || g === R - 1 ? 0 : compact ? 26 : 30;
+      gp.h = Math.max(base, gp.tracks ? gp.top + (gp.tracks - 1) * TRACK + (gp.arrive ? 26 : 16) : 0, gp.arrive ? 36 : 0, gp.depart ? 32 : 0);
+    }
+    const gh = (g) => gaps.get(g)?.h ?? (g === -1 || g === R - 1 ? 0 : compact ? 26 : 30);
+    const rowY = [];
+    let y = M + gh(-1);
+    for (let r = 0; r < R; r++) {
+      rowY[r] = y;
+      y += H[r] + gh(r);
+    }
+    const height = y + M;
+    for (const n of nodes.values()) n.y = rowY[n.rank];
+    const bottomOf = (r) => rowY[r] + H[r];
+    const gapTop = (g) => (g === -1 ? M : bottomOf(g));
+    const trackY = (run) => gapTop(run.g) + gaps.get(run.g).top + run.track * TRACK;
+
+    for (const [id, list] of leftPorts) {
+      const n = node(id);
+      const top = n.y + 12;
+      const bottom = n.y + n.h - 10;
+      const step = list.length > 1 ? Math.min(PORT + 2, (bottom - top) / (list.length - 1)) : 0;
+      const start = list.length > 1 ? top + (bottom - top - step * (list.length - 1)) / 2 : n.y + n.h / 2;
+      list.forEach((p, i) => (p.y = start + i * step));
+    }
+    const portOf = (id, pred) => leftPorts.get(id)?.find(pred);
+
+    const out = [];
+    const tidy = (pts) => {
+      const res = [];
+      for (const p of pts) {
+        const q = { x: Math.round(p.x * 2) / 2, y: Math.round(p.y * 2) / 2 };
+        const a = res.at(-1);
+        if (a && a.x === q.x && a.y === q.y) continue;
+        const b = res.at(-2);
+        if (a && b && ((b.x === a.x && a.x === q.x) || (b.y === a.y && a.y === q.y))) res.pop();
+        res.push(q);
+      }
+      return res;
+    };
+    for (const e of forward) {
+      const path = chains.get(e.id);
+      const from = node(e.from);
+      const pts = [{ x: hops.get(path[0] + "\u0001" + path[1]).x1, y: from.y + from.h }];
+      for (let i = 1; i < path.length; i++) {
+        const run = hops.get(path[i - 1] + "\u0001" + path[i]);
+        if (run.track !== undefined && Math.abs(run.x1 - run.x2) >= 1) pts.push({ x: run.x1, y: trackY(run) }, { x: run.x2, y: trackY(run) });
+        const r = info.get(path[i]).rank;
+        pts.push({ x: run.x2, y: rowY[r] });
+        if (i < path.length - 1) pts.push({ x: run.x2, y: bottomOf(r) });
+      }
+      const cls = isStart(e.from) ? "start-stem" : path.length > 2 ? "skip" : "next";
+      const item = { id: e.id, from: e.from, to: e.to, outcomes: e.outcomes, cls, loop: e.loop, points: tidy(pts), label: null, dot: null };
+      const text = routeLabel(e.outcomes);
+      if (text) {
+        const run = hops.get(path[0] + "\u0001" + path[1]);
+        const where = labelAt.get(e.id);
+        const r1 = info.get(path[1]).rank;
+        item.label =
+          where === "arrive"
+            ? { x: run.x2 + 7, y: rowY[r1] - 9, text, anchor: "start" }
+            : where === "depart"
+              ? { x: run.x1 + 7, y: bottomOf(run.g) + 12, text, anchor: "start" }
+              : { x: (run.x1 + run.x2) / 2, y: trackY(run) - 4, text, anchor: "middle" };
+      }
+      // A route joining a lane that already carries routes from above.
+      if (path.length > 2 && up.get(path[1])?.size > 1 && [...up.get(path[1])].some((u) => isVia(u) || (u !== e.from && rank.get(u) < rank.get(e.from)))) {
+        const run = hops.get(path[0] + "\u0001" + path[1]);
+        if (run.track !== undefined) item.dot = { x: run.x2, y: trackY(run) };
+      }
+      out.push(item);
+    }
+    for (const e of loops) {
+      const bus = busOf(e);
+      const lx = laneX(bus);
+      const from = node(e.from);
+      const to = node(e.to);
+      const runs = loopRuns.get(e.id);
+      const pts = [];
+      let joinY;
+      let label = null;
+      const text = routeLabel(e.outcomes);
+      if (runs.exit) {
+        const ty = trackY(runs.exit);
+        pts.push({ x: runs.exit.x1, y: from.y + from.h }, { x: runs.exit.x1, y: ty }, { x: lx, y: ty });
+        joinY = ty;
+        if (text) label = { x: runs.exit.x1 - 6, y: bottomOf(runs.exit.g) + 12, text, anchor: "end" };
+      } else {
+        const p = portOf(e.from, (q) => q.kind === "out" && q.edge === e);
+        pts.push({ x: from.x, y: p.y }, { x: lx, y: p.y });
+        joinY = p.y;
+        if (text) label = { x: from.x - 6, y: p.y - 4, text, anchor: "end" };
+      }
+      if (runs.entry) {
+        const ty = trackY(runs.entry);
+        pts.push({ x: lx, y: ty }, { x: runs.entry.x2, y: ty }, { x: runs.entry.x2, y: to.y });
+      } else {
+        const p = portOf(e.to, (q) => q.kind === "in");
+        pts.push({ x: lx, y: p.y }, { x: to.x, y: p.y });
+      }
+      const item = { id: e.id, from: e.from, to: e.to, outcomes: e.outcomes, cls: "back", loop: true, points: tidy(pts), label, dot: null, lane: bus.lane, side: "left" };
+      item.joinY = joinY;
+      out.push(item);
+    }
+    // A junction where a loop joins a rail it shares with others.
+    for (const bus of buses) {
+      const mine = out.filter((o) => o.cls === "back" && o.to === bus.to);
+      if (mine.length < 2) continue;
+      const far = mine.reduce((a, b) => (b.joinY > a.joinY ? b : a));
+      for (const o of mine) if (o !== far) o.dot = { x: laneX(bus), y: o.joinY };
+    }
+    for (const o of out) delete o.joinY;
+
+    // Fit: shift everything so the leftmost mark sits at the margin.
+    const xs = [];
+    for (const n of nodes.values()) xs.push(n.x, n.x + n.w + (n.role === "start" && n.name === null ? 44 : 0));
+    for (const o of out) {
+      for (const p of o.points) xs.push(p.x);
+      if (o.label) {
+        const len = o.label.text.length * LABEL_CH;
+        xs.push(o.label.anchor === "end" ? o.label.x - len : o.label.anchor === "middle" ? o.label.x - len / 2 : o.label.x + len);
+      }
+    }
+    const shift = M - Math.min(...xs);
+    const total = Math.ceil(Math.max(...xs) + shift + M);
+    for (const n of nodes.values()) n.x += shift;
+    for (const o of out) {
+      o.points = o.points.map((p) => ({ x: p.x + shift, y: p.y }));
+      if (o.label) o.label.x += shift;
+      if (o.dot) o.dot.x += shift;
+    }
+    // Steps sharing a row: which column each takes, for readers of the layout.
+    const list = [...nodes.values()].sort((a, b) => a.rank - b.rank || a.x - b.x);
+    for (let r = 0; r < R; r++) {
+      const row = list.filter((n) => n.rank === r && n.role === "step");
+      if (row.length > 1) row.forEach((n, i) => Object.assign(n, { column: i, alternatives: row.length }));
+    }
+    for (const n of list) delete n.rank;
+    return { width: total, height, cardX: Math.min(...list.map((n) => n.x)), cardW: standard, nodes: list, edges: out };
+  };
+
+  let avail = width - 2 * M - gutter;
+  for (let tries = 0; tries < 3; tries++) {
+    const L = build(avail);
+    if (!L) return null;
+    if (L.width <= width) return L;
+    avail -= L.width - width;
+  }
+  return null;
+}
+
+/**
+ * The one-column layout: steps in document order, routes in the gutters.
+ * Used when a canvas is too narrow for the layered layout.
+ */
+function stacked(wf, opts = {}) {
   const compact = Boolean(opts.compact);
   const media = opts.media ?? new Set();
   const status = opts.status ?? new Map();
@@ -180,8 +791,6 @@ export function layoutWorkflow(wf, opts = {}) {
 
   // Card width, before rows: alternatives split it into columns.
   const width = opts.width ?? 640;
-  const LS = compact ? 8 : 10;
-  const LZ = compact ? 54 : 70;
 
   // Rows: usually one step each. Alternatives, steps a run takes one of that
   // all continue to the same step, share a row so they read as a choice
@@ -242,14 +851,49 @@ export function layoutWorkflow(wf, opts = {}) {
   const skipBuses = busesOf("skip");
   const nL = assignLanes(backBuses);
   const nR = assignLanes(skipBuses);
+  // A card is tall enough for the routes that leave or enter its sides to
+  // sit PORT apart, so each outcome label keeps its own line.
+  const portCount = new Map();
+  const addPort = (id, side) => portCount.set(id + side, (portCount.get(id + side) ?? 0) + 1);
+  for (const bus of backBuses) {
+    addPort(bus.to, "L");
+    for (const r of bus.routes) addPort(r.edge.from, "L");
+  }
+  for (const bus of skipBuses) {
+    addPort(bus.to, "R");
+    for (const r of bus.routes) addPort(r.edge.from, "R");
+  }
+  for (const r of routes) if (r.cls === "side-back") addPort(r.edge.to, "R");
+  const portH = (id) => portsHeight(Math.max(portCount.get(id + "L") ?? 0, portCount.get(id + "R") ?? 0));
 
-  const hasLeftLabels = routes.some((r) => r.cls === "back");
-  const hasRightLabels = routes.some((r) => r.cls === "skip" && !isStart(r.edge.from));
-  const leftW = nL ? M + nL * LS + 8 + (hasLeftLabels ? LZ : 0) : M;
-  const rightW = nR || steps.some((s) => sides.get(s.id)?.length) ? (hasRightLabels ? LZ : 16) + 8 + nR * LS + M : M;
+  // Gutters: rails, and beside the cards the outcome labels of the routes
+  // that leave from their sides, as wide as the longest label. When the
+  // canvas is too narrow, rails move closer together, then cards narrow to a
+  // still readable width, and only then are long labels shortened, so the
+  // diagram fits the canvas instead of scrolling sideways. A canvas narrower
+  // than a phone, or very many long labels, may still need more room.
+  const leftOutcomes = routes.filter((r) => r.cls === "back").map((r) => r.edge.outcomes);
+  const rightOutcomes = routes.filter((r) => r.cls === "skip" && !isStart(r.edge.from)).map((r) => r.edge.outcomes);
+  const hasRightLabels = rightOutcomes.length > 0;
+  const rightGutter = nR || steps.some((s) => sides.get(s.id)?.length);
+  const zone = (list, max) => (list.length ? Math.ceil(Math.max(0, ...list.map((o) => routeLabel(o, max).length)) * LABEL_CH) + 4 : 0);
+  const gutters = ([LS, max, card]) => {
+    const LZL = zone(leftOutcomes, max);
+    const LZR = zone(rightOutcomes, max);
+    const leftW = nL ? M + nL * LS + 8 + LZL : M;
+    const rightW = rightGutter ? (hasRightLabels ? LZR : 16) + 8 + nR * LS + M : M;
+    return { LS, max, card, LZL, LZR, leftW, rightW, room: width - leftW - rightW };
+  };
+  const plans = (
+    compact
+      ? [[8, 11, 160], [6, 11, 160], [5, 11, 160], [5, 11, 150], [5, 11, 140], [5, 9, 140], [5, 8, 140], [5, 7, 140], [5, 6, 140]]
+      : [[10, 11, 220], [8, 11, 220], [6, 11, 220], [6, 11, 200], [6, 9, 200], [6, 8, 200]]
+  ).map(gutters);
+  const plan = plans.find((g) => g.room >= g.card) ?? plans.at(-1);
+  const { LS, LZL, LZR, leftW, rightW } = plan;
   // Three alternatives side by side need a wider card column than one step.
   const widest = Math.max(1, ...rows.map((list) => list.length));
-  const W = Math.max(compact ? 190 : 220, Math.min(compact ? 420 : widest >= 3 ? 3 * 172 + 2 * GAP_COL : 380, width - leftW - rightW));
+  const W = Math.max(plan.card, Math.min(compact ? 420 : widest >= 3 ? 3 * 172 + 2 * GAP_COL : 380, plan.room));
   const cardX = leftW;
   const total = leftW + W + rightW;
   // Alternatives may also take the right gutter when no route runs through
@@ -262,22 +906,14 @@ export function layoutWorkflow(wf, opts = {}) {
   const colW = (k) => (spanW - GAP_COL * (k - 1)) / k;
   const colX = (k, j) => cardX + j * (colW(k) + GAP_COL);
   if (rows.some((list) => list.length > 1 && colW(list.length) < minCol))
-    return layoutWorkflow(wf, { ...opts, noAlternatives: true });
+    return stacked(wf, { ...opts, noAlternatives: true });
 
   // Cards carry a title, an optional one-line status (run pages) and an
   // optional thumbnail. Everything else lives in the inspector.
   // A narrow column drops the kind icon and allows a third title line.
   const measure = (s, w, column = false) => {
-    const tight = w < 160;
-    const thumb = media.has(s.id) && !tight;
-    const textW = w - (tight ? 24 : 46) - (thumb ? THUMB.w + THUMB.pad : 0) - 10;
-    const titleChars = Math.max(10, Math.floor(textW / 7.6));
-    const title = wrap(s.title || s.id, titleChars, tight || (column && w < 240) || (thumb && textW < 160) ? 3 : 2);
-    const line = status.get(s.id);
-    const statusLine = line ? wrap(line, Math.max(12, Math.floor(textW / 7)), 2) : null;
-    const text = PAD_T + title.length * TITLE_LH + (statusLine ? statusLine.length * (STATUS_LH - 1) : 0) + PAD_B - 3;
-    const h = Math.max(text, thumb ? THUMB.h + 2 * THUMB.pad : 0, 44);
-    return { title, status: statusLine, thumb, h, tight };
+    const m = cardText(s, w, { media, status, column });
+    return { ...m, h: Math.max(m.h, portH(s.id)) };
   };
 
   const nodes = [];
@@ -391,14 +1027,14 @@ export function layoutWorkflow(wf, opts = {}) {
       }
       const top = n.y + 12;
       const bottom = n.y + n.h - 10;
-      const step = list.length > 1 ? Math.min(14, (bottom - top) / (list.length - 1)) : 0;
+      const step = list.length > 1 ? Math.min(PORT, (bottom - top) / (list.length - 1)) : 0;
       const start = list.length > 1 ? top + Math.max(0, (bottom - top - step * (list.length - 1)) / 2) : n.y + n.h / 2;
       list.forEach((p, i) => (p.y = start + i * step));
     }
   }
 
   const laneX = (side, lane) =>
-    side === "left" ? cardX - (hasLeftLabels ? LZ : 0) - 8 - lane * LS : cardX + W + (hasRightLabels ? LZ : 16) + 8 + lane * LS;
+    side === "left" ? cardX - LZL - 8 - lane * LS : cardX + W + (hasRightLabels ? LZR : 16) + 8 + lane * LS;
 
   const out = [];
   const stemX = cardX + STEM;
@@ -408,7 +1044,7 @@ export function layoutWorkflow(wf, opts = {}) {
     const to = node.get(e.to);
     if (!from || !to) continue;
     const item = { id: e.id, from: e.from, to: e.to, outcomes: e.outcomes, cls: r.cls, loop: e.loop, points: [], label: null, dot: null };
-    const text = routeLabel(e.outcomes);
+    const text = routeLabel(e.outcomes, plan.max);
     if (r.cls === "next" || r.cls === "start-stem") {
       // Stems run down each card's left; a branch into, or a merge out of,
       // alternatives turns once between the rows.

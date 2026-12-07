@@ -9,6 +9,12 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.11.0
+
+Install the matching CLI and skills, then restart the viewer. Run storage remains format 3.
+
+Reusable steps can declare `inputs`, and an optional `icon` and `iconColor` for the viewer. Existing files without those fields use their existing bindings. Adding or changing an icon leaves workflow revisions and visit signatures unchanged. When declared inputs match a caller's existing bindings, adding the declaration or changing its descriptions preserves outstanding visit claims. The `$first` binding reads the first completed visit on the run's active path. Restore compatible Markdown definitions before rolling back to a CLI that cannot use new fields or bindings.
+
 ## Upgrading to 0.10.0
 
 Install the matching CLI and skills, then restart the viewer. Run state and visit claims use the existing storage format. Workflow authors can add icons, categories, visibility, and input-based start selection. Older CLIs cannot read workflow files using these new fields. To roll back, restore compatible Markdown definitions before resuming with an older CLI.

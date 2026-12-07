@@ -1127,7 +1127,7 @@ export function createVisits(ctx) {
     const title = run.parent ? ctx.runName(run) : ctx.stepTitle(wf, v.step);
     const step = wf?.steps.find((x) => x.id === v.step);
     el.replaceChildren(
-      crumbs,
+      ctx.backLink(crumbs),
       h(
         "div",
         { class: "title-row visit-title" },
@@ -1169,7 +1169,7 @@ export function createVisits(ctx) {
       lastSig = null;
     }
     if (!run || !v) {
-      mounted.head.replaceChildren(h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/runs", text: "Runs" }), run ? [h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("a", { href: "#/run/" + run.id, text: ctx.runName(run) })] : null));
+      mounted.head.replaceChildren(ctx.backLink(h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/runs", text: "Runs" }), run ? [h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("a", { href: "#/run/" + run.id, text: ctx.runName(run) })] : null)));
       mounted.main.replaceChildren(h("div", { class: "notice" }, h("h2", { text: "Visit not found" }), h("p", { text: "This run has no visit #" + n + "." }), run ? h("a", { class: "btn", href: "#/run/" + run.id, text: "Back to the run" }) : h("a", { class: "btn", href: "#/runs", text: "All runs" })));
       mounted.side.replaceChildren();
       return;

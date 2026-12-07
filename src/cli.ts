@@ -33,6 +33,7 @@ import { storage } from "./storage-format.js";
 import { display } from "./display.js";
 import { projectRoot } from "./project.js";
 import { Library } from "./markdown.js";
+import { WorkflowCatalog } from "./viewer/catalog.js";
 import {
   destination,
   fields,
@@ -57,6 +58,7 @@ const help = `overmAInd · follow a Markdown workflow
   init                             Create the project's workflow directory
   new NAME                         Scaffold a workflow in that directory
   list                             Discover workflows and their purpose
+  steps [STEP]                     List or inspect reusable steps
   skills [run|author]               Locate agent skills or read one
   show WORKFLOW                    Read instructions, outcomes and routes
   validate [WORKFLOW]              Check definitions and references
@@ -142,6 +144,7 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
   init: { min: 0, max: 0 },
   new: { min: 1, max: 1 },
   list: { min: 0, max: 0 },
+  steps: { min: 0, max: 1 },
   skills: { min: 0, max: 1 },
   show: { min: 1, max: 1 },
   validate: { min: 0, max: 1 },
@@ -413,10 +416,40 @@ function main() {
           })),
         };
       }
+      case "steps": {
+        const catalog = new WorkflowCatalog(root);
+        const definitions = catalog.stepDefinitions();
+        const toEntry = (step: (typeof definitions)[number]) => ({
+          file: step.file,
+          name: step.name,
+          title: step.title,
+          description: step.summary || null,
+          kind: step.kind,
+          inputs: step.inputs,
+          outcomes: step.outcomes,
+          ...(step.problem && { error: step.problem }),
+        });
+        if (!args[0])
+          return definitions.map((step) => ({
+            ...toEntry(step),
+            uses: step.uses.map(({ file, title, step, stepTitle }) => ({ file, title, step, stepTitle })),
+          }));
+        const name = args[0];
+        const step = definitions.find((definition) => definition.name === name || definition.file === name);
+        if (!step) throw new Problem("NOT_FOUND", "Unknown reusable step: " + name);
+        return {
+          ...toEntry(step),
+          instructions: step.problem ? null : lib.loadStep(step.file).instructions,
+          check: step.check,
+          uses: step.uses,
+        };
+      }
       case "validate": {
         const files = args[0] ? [fileFor(args[0])] : lib.files();
         for (const file of files) lib.graph(file);
-        return { valid: true, workflows: files };
+        const steps = args[0] ? undefined : lib.stepFiles();
+        for (const file of steps ?? []) lib.loadStep(file);
+        return { valid: true, workflows: files, ...(steps && { steps }) };
       }
     }
   };
@@ -660,6 +693,7 @@ function main() {
     "init",
     "new",
     "list",
+    "steps",
     "show",
     "validate",
   ].includes(cmd)

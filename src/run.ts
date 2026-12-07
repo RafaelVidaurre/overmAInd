@@ -59,6 +59,7 @@ function context(run: Run): Fields {
   const completed = live(run).filter((v) => v.ended);
   return {
     input: run.inputs,
+    first: completed[0]?.result ?? null,
     last: completed.at(-1)?.result ?? null,
     steps: Object.fromEntries(completed.map((v) => [v.step, v.result ?? null])),
   };
@@ -113,7 +114,7 @@ export function start(
 
 function signature(step: Step) {
   // Routes and descriptions do not change what a visit does.
-  const { routes: _routes, outcomeNotes: _notes, ...execution } = step;
+  const { routes: _routes, outcomeNotes: _outcomes, inputNotes: _inputs, ...execution } = step;
   return digest({ ...execution, outcomes: [...step.outcomes].sort() });
 }
 
@@ -536,8 +537,10 @@ export function view(s: Session, id = s.id, target?: string) {
     visit: visit.id,
     instructions: step.instructions,
     inputs: visit.inputs,
+    ...(step.inputNotes && { inputNotes: step.inputNotes }),
     previous: visit.previous,
     outcomes: step.outcomes,
+    ...(step.outcomeNotes && { outcomeNotes: step.outcomeNotes }),
     revision: flow.revision,
     command: ["resume", s.id],
   };

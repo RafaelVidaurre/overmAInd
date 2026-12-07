@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
-import { relative, resolve, sep } from "node:path";
+import { statSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import { Library } from "../markdown.js";
-import type { Step, Workflow } from "../model.js";
+import { destination, type Step, type Workflow } from "../model.js";
 import type {
   DefinitionStepDTO,
+  ReusableStepDefinitionDTO,
+  ReusableStepEntryDTO,
+  ReusableStepUseDTO,
   WorkflowDefinitionDTO,
   WorkflowEntryDTO,
 } from "./dto.js";
@@ -12,6 +15,7 @@ import { workflowDTO } from "./layout.js";
 import { prose, summary } from "./prose.js";
 
 const WORKFLOWS = ".overmaind/workflows";
+const STEPS = ".overmaind/steps";
 
 const calls = (step: Step) =>
   step.fork
@@ -23,6 +27,12 @@ const calls = (step: Step) =>
 const expression = (value: unknown) =>
   typeof value === "string" ? value : JSON.stringify(value);
 
+const bindings = (step: Step) =>
+  Object.entries(step.bindings ?? {}).map(([name, value]) => ({
+    name,
+    value: expression(value),
+  }));
+
 interface Snapshot {
   fingerprint: string;
   library: Library;
@@ -33,6 +43,7 @@ interface Snapshot {
   failures: Map<string, string>;
   problems: Map<string, string>;
   details: Map<string, WorkflowDefinitionDTO>;
+  steps: Map<string, ReusableStepDefinitionDTO>;
 }
 
 // Reads the project's workflow Markdown on demand. It never writes files,
@@ -57,24 +68,10 @@ export class WorkflowCatalog {
     return text.length > 600 ? text.slice(0, 599) + "…" : text;
   }
 
-  private markdownFiles(dir: string): string[] {
-    try {
-      return readdirSync(resolve(this.root, dir), {
-        recursive: true,
-        withFileTypes: true,
-      })
-        .filter((e) => e.isFile() && e.name.endsWith(".md"))
-        .map((e) =>
-          relative(this.root, resolve(e.parentPath, e.name)).split(sep).join("/"),
-        );
-    } catch {
-      return [];
-    }
-  }
-
   /** Changes when a definition file or one it references changes. */
   fingerprint(): string {
-    const files = new Set([...this.markdownFiles(".overmaind"), ...this.sources]);
+    const library = new Library(this.root);
+    const files = new Set([...library.files(), ...library.stepFiles(), ...this.sources]);
     const hash = createHash("sha256");
     for (const file of [...files].sort()) {
       hash.update(file + "\0");
@@ -98,6 +95,9 @@ export class WorkflowCatalog {
     const problems = new Map<string, string>();
     const discoverable = new Set(listed);
     const sources = new Set(listed);
+    const stepUses = new Map<string, ReusableStepUseDTO[]>(
+      library.stepFiles().map((file) => [file, []]),
+    );
     const pending = [...listed];
     while (pending.length) {
       const file = pending.shift()!;
@@ -111,7 +111,22 @@ export class WorkflowCatalog {
       loaded.set(file, flow);
       for (const step of flow.steps) {
         const shared = library.sharedStep(file, step.id);
-        if (shared) sources.add(shared);
+        if (shared) {
+          sources.add(shared);
+          const uses = stepUses.get(shared) ?? [];
+          uses.push({
+            file,
+            title: flow.title,
+            step: step.id,
+            stepTitle: step.title,
+            with: bindings(step),
+            routes: step.outcomes.map((outcome) => {
+              const to = destination(flow, step, outcome);
+              return { outcome, to, toTitle: flow.steps.find((arrow) => arrow.id === to)?.title ?? null };
+            }),
+          });
+          stepUses.set(shared, uses);
+        }
         for (const child of calls(step)) {
           sources.add(child);
           if (!discoverable.has(child)) {
@@ -156,6 +171,8 @@ export class WorkflowCatalog {
       failures,
       problems,
       details: new Map(),
+      steps: new Map([...stepUses].sort(([a], [b]) => a.localeCompare(b))
+        .map(([file, uses]) => [file, this.describeStep(library, file, uses)])),
     };
     return this.snapshot;
   }
@@ -166,6 +183,58 @@ export class WorkflowCatalog {
 
   list(): WorkflowEntryDTO[] {
     return this.current().entries;
+  }
+
+  private describeStep(library: Library, file: string, uses: ReusableStepUseDTO[]): ReusableStepDefinitionDTO {
+    const source = {
+      file,
+      name: file.startsWith(STEPS + "/") ? file.slice(STEPS.length + 1, -3) : null,
+      workflowCount: new Set(uses.map((use) => use.file)).size,
+      uses,
+    };
+    try {
+      const step = library.loadStep(file);
+      return {
+        ...source,
+        title: step.title,
+        summary: summary(step.instructions),
+        kind: step.check ? "check" : "agent",
+        instructions: prose(step.instructions),
+        inputs: step.inputs?.map((name) => ({
+          name,
+          description: step.inputNotes?.[name] ?? null,
+        })) ?? null,
+        outcomes: step.outcomes.map((name) => ({
+          name,
+          description: step.outcomeNotes?.[name] ?? null,
+        })),
+        check: step.check ?? null,
+        problem: null,
+        ...(step.icon && { icon: step.icon }),
+        ...(step.iconColor && { iconColor: step.iconColor }),
+      };
+    } catch (e) {
+      return {
+        ...source, title: null, summary: "", kind: null,
+        instructions: [], inputs: null, outcomes: [], check: null,
+        problem: this.describe(e),
+      };
+    }
+  }
+
+  listSteps(): ReusableStepEntryDTO[] {
+    return this.stepDefinitions().map(
+      ({ file, name, title, summary, kind, workflowCount, problem, icon, iconColor }) =>
+        ({ file, name, title, summary, kind, workflowCount, problem, ...(icon && { icon }), ...(iconColor && { iconColor }) }),
+    );
+  }
+
+  stepDefinitions(): ReusableStepDefinitionDTO[] {
+    return [...this.current().steps.values()];
+  }
+
+  stepDefinition(file: string): ReusableStepDefinitionDTO | undefined {
+    return this.current().steps.get(file);
   }
 
   /** A discoverable definition, or undefined for any other path. */
@@ -226,10 +295,7 @@ export class WorkflowCatalog {
           shared: snap.library.sharedStep(file, step.id) ?? null,
           items: step.each ?? null,
           select: step.select ?? null,
-          with: Object.entries(step.bindings ?? {}).map(([name, value]) => ({
-            name,
-            value: expression(value),
-          })),
+          with: bindings(step),
         })),
         edges: graph.edges,
         starts: graph.starts,

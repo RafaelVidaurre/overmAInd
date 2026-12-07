@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,6 +159,138 @@ const getJSON = async (base, path) => {
   const res = await fetch(new URL(path, base));
   return { status: res.status, body: await res.json() };
 };
+
+test("the viewer discovers reusable steps and links each workflow use", async (t) => {
+  const { project, cli, viewer } = await fixture(t);
+  const library = join(project, "step-library");
+  await mkdir(library);
+  await symlink(library, join(project, ".overmaind", "steps"), "dir");
+  await writeFile(join(library, "inspect.md"), `# Inspect a sample
+
+\`\`\`flow
+inputs:
+  sample: The sample to inspect.
+outcomes:
+  recorded: The findings are recorded.
+\`\`\`
+
+Read the supplied sample and record the findings.
+`);
+  await writeFile(join(library, "broken.md"), "Requires a title.");
+  await writeFile(join(project, "draft.md"), "# Ordinary project notes");
+  await writeFile(join(project, ".overmaind", "workflows", "batch.md"), `# Batch inspection
+
+## Check the first sample
+
+\`\`\`flow
+use: ../steps/inspect.md
+with: {sample: first-sample}
+\`\`\`
+
+## Check the second sample
+
+\`\`\`flow
+use: ../steps/inspect.md
+with: {sample: second-sample}
+\`\`\`
+`);
+  const base = await viewer();
+  const file = ".overmaind/steps/inspect.md";
+  const detail = "/api/steps/" + encodeURIComponent(file);
+  const lookup = (path) => getJSON(base, path);
+  const list = (await lookup("/api/steps")).body;
+  assert.equal(list.find((s) => s.file === file).title, "Inspect a sample");
+  assert.match(list.find((s) => s.file.endsWith("/broken.md")).problem, /title/i);
+  const step = (await lookup(detail)).body;
+  assert.deepEqual(step.inputs, [{ name: "sample", description: "The sample to inspect." }]);
+  assert.deepEqual(step.outcomes, [{ name: "recorded", description: "The findings are recorded." }]);
+  assert.deepEqual(step.uses.map((use) => [use.file, use.step]), [
+    [".overmaind/workflows/batch.md", "check-the-first-sample"],
+    [".overmaind/workflows/batch.md", "check-the-second-sample"],
+  ]);
+  assert.equal((await lookup("/api/steps/draft.md")).status, 404);
+  assert.deepEqual(step.uses[0].with, [{ name: "sample", value: "first-sample" }]);
+  assert.deepEqual(step.uses[0].routes, [
+    { outcome: "recorded", to: "check-the-second-sample", toTitle: "Check the second sample" },
+  ]);
+  assert.equal((await cli("steps", "inspect")).instructions, "Read the supplied sample and record the findings.");
+  assert.ok((await cli("steps")).some((entry) => entry.file.endsWith("/broken.md") && entry.error));
+  await assert.rejects(cli("validate"), /broken\.md/);
+
+  await writeFile(join(project, ".overmaind", "workflows", "invalid.md"), `# A missing binding
+
+## Inspect
+
+\`\`\`flow
+use: ../steps/inspect.md
+with: {different: wrong}
+\`\`\`
+`);
+  const workflows = (await lookup("/api/workflows")).body;
+  assert.match(workflows.find((flow) => flow.name === "invalid").problem, /bind exactly the inputs.*sample/);
+
+  const unused = ".overmaind/steps/format.md";
+  await writeFile(join(library, "format.md"), "# Format a document\n\nFormat the supplied text.");
+  assert.ok((await lookup("/api/steps")).body.some((s) => s.file === unused));
+  assert.deepEqual((await lookup("/api/steps/" + encodeURIComponent(unused))).body.uses, []);
+});
+
+test("describing existing reusable bindings preserves an outstanding visit claim", async (t) => {
+  const { project, cli } = await fixture(t);
+  const steps = join(project, ".overmaind", "steps");
+  await mkdir(steps, { recursive: true });
+  const step = join(steps, "inspect.md");
+  const content = "# Inspect a sample\n\nRead the supplied sample and record the findings.";
+  await writeFile(step, content);
+  await writeFile(join(project, ".overmaind", "workflows", "inspection.md"), `# Inspect
+
+## Check the sample
+
+\`\`\`flow
+use: ../steps/inspect.md
+with: {sample: first-sample}
+\`\`\`
+`);
+  const start = await cli("start", "inspection");
+  await writeFile(step, content + "\n\n```flow\ninputs: {sample: The sample to inspect.}\n```\n");
+  const resumed = await cli("resume", start.run, "--claim", start.claim);
+  assert.equal(resumed.visit, start.visit);
+  assert.deepEqual(resumed.inputNotes, { sample: "The sample to inspect." });
+  const finished = await cli("done", start.run, start.visit, "--claim", start.claim);
+  assert.equal(finished.status, "finished");
+});
+
+test("a reusable step's icon reaches the viewer and leaves visits and revisions alone", async (t) => {
+  const { project, cli, viewer } = await fixture(t);
+  const steps = join(project, ".overmaind", "steps");
+  await mkdir(steps, { recursive: true });
+  const step = join(steps, "inspect.md");
+  const flow = (extra) => "# Inspect a sample\n\n```flow\n" + extra + "inputs: {sample: The sample to inspect.}\n```\n\nRead the sample.\n";
+  await writeFile(step, flow(""));
+  await writeFile(join(project, ".overmaind", "workflows", "inspection.md"), `# Inspect
+
+## Check the sample
+
+\`\`\`flow
+use: ../steps/inspect.md
+with: {sample: first-sample}
+\`\`\`
+`);
+  const start = await cli("start", "inspection");
+  await writeFile(step, flow("icon: Search\niconColor: teal\n"));
+  const resumed = await cli("resume", start.run, "--claim", start.claim);
+  assert.equal(resumed.visit, start.visit);
+  assert.equal(resumed.revision, start.revision);
+  assert.equal(JSON.stringify(resumed).includes("icon"), false);
+  const base = await viewer();
+  const entry = (await getJSON(base, "/api/steps")).body.find((s) => s.name === "inspect");
+  assert.deepEqual([entry.icon, entry.iconColor], ["search", "teal"]);
+  const detail = (await getJSON(base, "/api/steps/" + encodeURIComponent(".overmaind/steps/inspect.md"))).body;
+  assert.deepEqual([detail.icon, detail.iconColor], ["search", "teal"]);
+  assert.equal((await cli("done", start.run, start.visit, "--claim", start.claim)).status, "finished");
+  await writeFile(step, flow("icon: not an icon\n"));
+  await assert.rejects(cli("validate"), /icon must be an icon name/);
+});
 
 function events(base) {
   const controller = new AbortController();
@@ -1057,6 +1189,77 @@ test("steps a run takes one of sit side by side, each under the start or outcome
   assertDrawn(choice, 360);
   const narrow = layoutWorkflow(choice, { width: 360, compact: true });
   assert.ok(!narrow.nodes.some((n) => n.alternatives));
+});
+
+test("paths of several steps that part and meet again keep their own lanes, and no route crosses a card or another path", () => {
+  const step = (id, outcomes = ["done"]) => ({ id, title: id.replace(/-/g, " "), kind: "agent", summary: "", call: null, start: null, forks: [], each: false, parallel: null, outcomes, outcomeNotes: {} });
+  const edge = (from, to, outcomes = [], loop = false) => ({ id: from + "→" + to, from, to, outcomes, loop });
+  // One step parts into a two-step path, a three-step path, or neither; all
+  // three meet at a review that can send the work back to the start of a path.
+  const wf = {
+    file: "lanes.md",
+    title: "Lanes",
+    description: "",
+    steps: [step("split", ["left", "right", "none"]), step("a-one"), step("a-two"), step("b-one"), step("b-two"), step("b-three"), step("meet", ["approve", "redo"]), step("finish")],
+    edges: [
+      edge("@start", "split"),
+      edge("split", "a-one", ["left"]),
+      edge("split", "b-one", ["right"]),
+      edge("split", "meet", ["none"]),
+      edge("a-one", "a-two"),
+      edge("a-two", "meet"),
+      edge("b-one", "b-two"),
+      edge("b-two", "b-three"),
+      edge("b-three", "meet"),
+      edge("meet", "finish", ["approve"]),
+      edge("meet", "a-one", ["redo"], true),
+      edge("finish", "@end"),
+    ],
+    starts: [{ name: null, at: "split", description: null, inputs: [] }],
+  };
+  const at = (L, id) => L.nodes.find((n) => n.id === id);
+  const segments = (e) => e.points.slice(1).map((p, i) => [e.points[i], p]);
+  const through = ([a, b], n) => {
+    // An orthogonal segment passing through a card's interior.
+    const [x1, x2] = [Math.min(a.x, b.x), Math.max(a.x, b.x)];
+    const [y1, y2] = [Math.min(a.y, b.y), Math.max(a.y, b.y)];
+    return x1 < n.x + n.w - 0.5 && x2 > n.x + 0.5 && y1 < n.y + n.h - 0.5 && y2 > n.y + 0.5;
+  };
+  const cross = ([a, b], [c, d]) => {
+    const h = a.y === b.y ? [a, b] : c.y === d.y ? [c, d] : null;
+    const v = a.x === b.x ? [a, b] : c.x === d.x ? [c, d] : null;
+    if (!h || !v || h[0] === v[0]) return false;
+    const [x1, x2] = [Math.min(h[0].x, h[1].x), Math.max(h[0].x, h[1].x)];
+    const [y1, y2] = [Math.min(v[0].y, v[1].y), Math.max(v[0].y, v[1].y)];
+    return v[0].x > x1 && v[0].x < x2 && h[0].y > y1 && h[0].y < y2;
+  };
+  for (const width of [960, 640]) {
+    assertDrawn(wf, width);
+    const L = layoutWorkflow(wf, { width, compact: width < 560 });
+    // The two paths run side by side, row for row, each in one straight column.
+    assert.equal(at(L, "a-one").y, at(L, "b-one").y, `paths share rows at ${width}`);
+    assert.equal(at(L, "a-two").y, at(L, "b-two").y);
+    assert.equal(at(L, "a-one").x, at(L, "a-two").x);
+    assert.equal(at(L, "b-one").x, at(L, "b-two").x);
+    assert.equal(at(L, "b-two").x, at(L, "b-three").x);
+    assert.ok(at(L, "a-one").x + at(L, "a-one").w <= at(L, "b-one").x || at(L, "b-one").x + at(L, "b-one").w <= at(L, "a-one").x);
+    assert.ok(at(L, "split").y + at(L, "split").h < at(L, "a-one").y);
+    const meet = at(L, "meet");
+    for (const id of ["a-two", "b-three"]) assert.ok(at(L, id).y + at(L, id).h < meet.y, `${id} comes before the meeting step`);
+    // No route runs through a card, including the route that skips both paths.
+    for (const e of L.edges)
+      for (const seg of segments(e))
+        for (const n of L.nodes)
+          if (n.id !== e.from && n.id !== e.to) assert.ok(!through(seg, n), `${e.id} runs through ${n.id} at ${width}`);
+    // Routes moving on never cross one another; only parting and meeting routes touch.
+    const fwd = L.edges.filter((e) => !e.loop);
+    for (const e of fwd)
+      for (const f of fwd)
+        if (e.id < f.id && e.from !== f.from && e.to !== f.to)
+          for (const p of segments(e)) for (const q of segments(f)) assert.ok(!cross(p, q), `${e.id} crosses ${f.id} at ${width}`);
+  }
+  // Too narrow for the paths side by side: still fully drawn.
+  assertDrawn(wf, 360);
 });
 
 test("the Workflows page lists every workflow once, by category, and sets apart only those marked internal", async () => {

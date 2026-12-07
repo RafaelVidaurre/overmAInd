@@ -7,11 +7,13 @@
 //   runs      What needs me, what is running, and what ran before?
 //   workflows What can this project run?
 //   workflow  What does this workflow do, and how does it start?
+//   steps     Which reusable steps can a workflow share?
+//   step      What does this reusable step do, and which workflows use it?
 //   run       Where is this run now, and does it need me?
 //   visit     What did this attempt produce? (visit.js)
 
 import { END, isStart, kindLabel, layoutWorkflow, pathOf, THUMB, visibleLabels } from "/assets/graph.js";
-import { $, OTHER, STATUS_LABEL, WORKFLOW_COLORS, WORKFLOW_ICONS, ago, browseWorkflows, categoriesOf, chip, disclose, h, icon, isInternal, narrow, plainCode, plural, reducedMotion, s, shortId, span, startCommand, time, viewTransition, workflowIcon } from "/assets/ui.js";
+import { $, NO_FOLDER, OTHER, STATUS_LABEL, WORKFLOW_COLORS, WORKFLOW_ICONS, ago, authoredGlyph, browseSteps, browseWorkflows, categoriesOf, chip, disclose, folderOf, h, icon, isInternal, narrow, plainCode, plural, reducedMotion, s, shortId, span, startCommand, stepIcon, time, useSnippet, viewTransition, workflowIcon } from "/assets/ui.js";
 import { createVisits, visitHref } from "/assets/visit.js";
 
 // ---------- state ----------
@@ -23,6 +25,13 @@ const state = {
   workflowsError: null,
   definition: null,
   definitionError: null,
+  /** Reusable steps: the list, and the one a step page shows. */
+  steps: null,
+  stepsError: null,
+  stepDef: null,
+  stepDefError: null,
+  /** A step named by a workflow page's address, selected once its definition loads. */
+  pendingStep: undefined,
   session: null,
   sessionError: null,
   /** Live run trees for the home page, by root ID. */
@@ -43,7 +52,7 @@ let lightTimer = 0;
 const lightRender = (diagram) => {
   clearTimeout(lightTimer);
   lightTimer = setTimeout(() => {
-    if (mounted?.kind === "visit") renderDetail();
+    if (mounted?.kind === "visit" || mounted?.kind === "step") renderDetail();
     else if (mounted?.kind === "run" || mounted?.kind === "workflow") {
       renderSide();
       if (diagram) drawDiagram();
@@ -68,6 +77,7 @@ const visitView = createVisits({
   isDecision: (wait) => isDecision(wait),
   decisionLabel: (wait) => decisionLabel(wait),
   backToRun: (run, step, n) => backToRun(run, step, n),
+  backLink: (crumbs) => backLink(crumbs),
   rerender: () => lightRender(false),
   thumbChanged: () => lightRender(true),
 });
@@ -77,15 +87,28 @@ function parseRoute() {
   if (run) return { kind: "run", id: run[1].toLowerCase() };
   const visit = /^#\/run\/([0-9a-fA-F-]{36})\/visit\/([1-9][0-9]{0,8})$/.exec(location.hash);
   if (visit) return { kind: "visit", id: visit[1].toLowerCase(), n: Number(visit[2]) };
-  const wf = /^#\/workflow\/(.+)$/.exec(location.hash);
+  // A workflow page's address may name its selected step, so a use of a
+  // reusable step can link to that exact node.
+  const wf = /^#\/workflow\/([^?]+)(?:\?step=(.+))?$/.exec(location.hash);
   if (wf)
     try {
-      return { kind: "workflow", file: decodeURIComponent(wf[1]) };
+      return { kind: "workflow", file: decodeURIComponent(wf[1]), step: wf[2] ? decodeURIComponent(wf[2]) : null };
+    } catch {}
+  const step = /^#\/step\/(.+)$/.exec(location.hash);
+  if (step)
+    try {
+      return { kind: "step", file: decodeURIComponent(step[1]) };
     } catch {}
   // The two top-level destinations. The bare root shows Runs once there are
   // any, and Workflows before that.
   if (/^#\/runs\/?$/.test(location.hash)) return { kind: "home", page: "runs" };
   if (/^#\/workflows\/?$/.test(location.hash)) return { kind: "home", page: "workflows" };
+  if (/^#\/steps\/?$/.test(location.hash)) return { kind: "home", page: "steps" };
+  const folder = /^#\/steps\/folder\/(.+)$/.exec(location.hash);
+  if (folder)
+    try {
+      return { kind: "home", page: "steps", folder: decodeURIComponent(folder[1]) };
+    } catch {}
   const category = /^#\/workflows\/category\/(.+)$/.exec(location.hash);
   if (category)
     try {
@@ -94,16 +117,26 @@ function parseRoute() {
   return { kind: "home", page: null };
 }
 
-const routeKey = (r = parseRoute()) => (r.kind === "run" ? r.id : r.kind === "visit" ? r.id + "/visit/" + r.n : r.kind === "workflow" ? "wf:" + r.file : "home:" + (r.page ?? "") + (r.category ? ":" + r.category : ""));
+// A workflow page is one page whatever step is selected on it.
+const routeKey = (r = parseRoute()) =>
+  r.kind === "run" ? r.id : r.kind === "visit" ? r.id + "/visit/" + r.n : r.kind === "workflow" ? "wf:" + r.file : r.kind === "step" ? "step:" + r.file : "home:" + (r.page ?? "") + (r.category ? ":" + r.category : "") + (r.folder ? ":" + r.folder : "");
 const categoryHref = (name) => "#/workflows/category/" + encodeURIComponent(name);
+const folderHref = (name) => "#/steps/folder/" + encodeURIComponent(name);
 /** Which top-level destination a route shows or belongs to. */
 function destination(r = parseRoute()) {
   if (r.kind === "workflow") return "workflows";
+  if (r.kind === "step") return "steps";
   if (r.kind !== "home") return "runs";
   return r.page ?? (state.runs === null ? null : state.runs.length ? "runs" : "workflows");
 }
 const isRunRoute = (r) => r.kind === "run" || r.kind === "visit";
 const workflowHref = (file) => "#/workflow/" + encodeURIComponent(file);
+/** A workflow page with one of its steps selected. */
+const workflowStepHref = (file, step) => workflowHref(file) + "?step=" + encodeURIComponent(step);
+const stepHref = (file) => "#/step/" + encodeURIComponent(file);
+const stepEntry = (file) => state.steps?.find((x) => x.file === file);
+/** Reusable steps live in the library beside workflows; the list feeds the step page and a workflow's step panel. */
+const wantsSteps = (r) => r.kind === "step" || r.kind === "workflow" || (r.kind === "home" && r.page === "steps");
 const workflowEntry = (file) => state.workflows?.find((w) => w.file === file);
 const isLive = (r) => r.status !== "finished" && r.status !== "cancelled" && r.status !== "superseded";
 
@@ -149,13 +182,16 @@ async function refresh() {
     try {
       const r = parseRoute();
       const key = routeKey(r);
-      const [runs, workflows, session, definition] = await Promise.all([
+      const [runs, workflows, session, definition, steps, stepDef] = await Promise.all([
         settle(getJSON("/api/runs")),
         settle(getJSON("/api/workflows")),
         isRunRoute(r) ? settle(getJSON("/api/runs/" + r.id)) : null,
         r.kind === "workflow" ? settle(getJSON("/api/workflows/" + encodeURIComponent(r.file))) : null,
+        wantsSteps(r) ? settle(getJSON("/api/steps")) : null,
+        r.kind === "step" ? settle(getJSON("/api/steps/" + encodeURIComponent(r.file))) : null,
       ]);
-      const failures = [runs, workflows, session, definition].filter((x) => x?.error).map((x) => x.error.message);
+      const fetched = [runs, workflows, session, definition, steps, stepDef].filter((x) => x !== null);
+      const failures = fetched.filter((x) => x.error).map((x) => x.error.message);
       if (runs.error) state.runsError = runs.error.message;
       else {
         state.runs = runs.value ?? [];
@@ -168,7 +204,11 @@ async function refresh() {
       }
       // Live run trees name what needs a person, on the Runs page and in the nav.
       if (state.runs) await loadTrees();
-      if (failures.length === 4 - [session, definition].filter((x) => x === null).length) setLive("offline", "Offline");
+      if (steps && !steps.error) {
+        state.steps = steps.value ?? [];
+        state.stepsError = null;
+      } else if (steps) state.stepsError = steps.error.message;
+      if (failures.length === fetched.length) setLive("offline", "Offline");
       else if (failures.some((m) => STORAGE_ERRORS.includes(m))) setLive("offline", failures.find((m) => STORAGE_ERRORS.includes(m)));
       else if (!failures.length && streamOpen) setLive("live", "Live");
       if (key !== routeKey()) return;
@@ -183,6 +223,12 @@ async function refresh() {
       } else if (r.kind === "workflow") {
         if (state.definition?.file !== r.file) state.definitionError = "unavailable";
       } else state.definition = null;
+      if (r.kind === "step" && !stepDef.error) {
+        state.stepDef = stepDef.value ?? null;
+        state.stepDefError = stepDef.missing ? "missing" : null;
+      } else if (r.kind === "step") {
+        if (state.stepDef?.file !== r.file) state.stepDefError = "unavailable";
+      } else state.stepDef = null;
       render();
     } catch (error) {
       console.error(error);
@@ -545,6 +591,11 @@ function mountInner(kind) {
     detail.replaceChildren(h("div", { class: "page home-page intro-host" }, mounted.body));
     return;
   }
+  if (kind === "step") {
+    mounted = { kind, body: h("article", { class: "home step-doc" }) };
+    detail.replaceChildren(h("div", { class: "page home-page step-page intro-host" }, mounted.body));
+    return;
+  }
   const canvas = h("div", { class: "canvas" });
   const locate = h("button", { type: "button", class: "locate", hidden: true, onclick: () => scrollToNow(true) }, icon("next", "dir"), h("span"));
   const key = h("details", { class: "graph-key" }, h("summary", {}, icon("info"), h("span", { text: "Key" })), h("div", { class: "key-body" }));
@@ -615,6 +666,7 @@ function renderDetail() {
     return;
   }
   if (r.kind === "workflow") return renderWorkflow(r.file);
+  if (r.kind === "step") return renderStep(r.file);
   if (state.sessionError === "missing") {
     mounted = null;
     detail.replaceChildren(notice("Run not found", "This project has no run with that ID. It may have been pruned.", h("a", { class: "btn", href: "#/runs", text: "All runs" })));
@@ -667,7 +719,7 @@ function skeletonPage() {
 
 function renderHome() {
   const page = destination();
-  document.title = (page === "workflows" ? "Workflows" : page === "runs" ? "Runs" : "overmAInd") + ($("#project").textContent ? " · " + $("#project").textContent : "") + (page ? " · overmAInd" : "");
+  document.title = (page === "workflows" ? "Workflows" : page === "steps" ? "Reusable steps" : page === "runs" ? "Runs" : "overmAInd") + ($("#project").textContent ? " · " + $("#project").textContent : "") + (page ? " · overmAInd" : "");
   const body = mounted.body;
   body.dataset.page = page ?? "";
   if (state.runs === null && state.workflows === null) {
@@ -675,11 +727,12 @@ function renderHome() {
     else body.replaceChildren(skeletonPage());
     return;
   }
-  const typing = document.activeElement === wfSearch ? [wfSearch.selectionStart, wfSearch.selectionEnd] : null;
-  body.replaceChildren(...(page === "workflows" ? workflowsPage() : runsPage()).filter(Boolean));
-  if (typing && wfSearch.isConnected) {
-    wfSearch.focus({ preventScroll: true });
-    wfSearch.setSelectionRange(...typing);
+  const search = page === "steps" ? stepSearch : wfSearch;
+  const typing = document.activeElement === search ? [search.selectionStart, search.selectionEnd] : null;
+  body.replaceChildren(...(page === "workflows" ? workflowsPage() : page === "steps" ? stepsPage() : runsPage()).flat().filter(Boolean));
+  if (typing && search.isConnected) {
+    search.focus({ preventScroll: true });
+    search.setSelectionRange(...typing);
   }
 }
 
@@ -899,6 +952,7 @@ function workflowsPage() {
     ? [h("div", { class: "wf-grid" }, view.items.map(card))]
     : [h("p", { class: "hint", text: wfSearch.value.trim() ? "No workflow matches “" + wfSearch.value.trim() + "”." : "No workflows in this category." })];
   return [
+    r.category ? backLink() : null,
     head,
     tools,
     ...results,
@@ -942,8 +996,266 @@ function customizeGuide(def) {
   ];
 }
 
+// ---------- reusable steps ----------
+// A reusable step is one visit's instructions and outcomes in its own file.
+// Workflows use it and choose its routes; it never routes itself, so it is
+// listed apart from workflows, child workflows included.
+
+const STEP_KIND = { agent: "Agent step", check: "Automatic check" };
+
+const stepName = (x) => x.title ?? x.name ?? x.file.split("/").pop().replace(/\.md$/, "");
+
+// The search box survives live refreshes, so typing is never interrupted.
+const stepSearch = h("input", { type: "search", class: "wf-search", placeholder: "Search reusable steps", "aria-label": "Search reusable steps", autocomplete: "off", spellcheck: "false" });
+stepSearch.addEventListener("input", () => renderHome());
+
+function stepsPage() {
+  const intro = h(
+    "p",
+    { class: "home-sub steps-intro" },
+    "Single steps that several workflows share. Each workflow supplies the inputs and decides where every outcome leads. Work with its own routes is a workflow, listed under ",
+    h("a", { href: "#/workflows", text: "Workflows" }),
+    ".",
+  );
+  const head = (sub) => h("div", { class: "home-head" }, h("h1", { text: "Reusable steps" }), sub);
+  if (state.steps === null)
+    return [head(intro), state.stepsError ? h("p", { class: "hint", text: "The reusable steps could not be read." }) : h("div", { class: "wf-grid" }, h("div", { class: "sk sk-card" }), h("div", { class: "sk sk-card" }))];
+  if (!state.steps.length)
+    return [
+      head(intro),
+      h(
+        "div",
+        { class: "empty" },
+        h("p", {}, "No reusable steps yet. Put a step's title, instructions, inputs and outcomes in a Markdown file under ", h("code", { text: ".overmaind/steps" }), ", then name it with ", h("code", { text: "use" }), " in a workflow step."),
+      ),
+    ];
+  const r = parseRoute();
+  const view = browseSteps(state.steps, { folder: r.folder ?? null, query: stepSearch.value });
+  // Folders under .overmaind/steps group the library, the way categories group workflows.
+  const chips =
+    view.folders.length > 1 || view.none
+      ? h(
+          "nav",
+          { class: "cat-bar", "aria-label": "Folders" },
+          h("a", { class: "cat-chip", href: "#/steps", "aria-current": view.active === null ? "page" : undefined }, h("span", { text: "All" }), h("span", { class: "n", text: String(view.total) })),
+          view.folders.map((f) => h("a", { class: "cat-chip", href: folderHref(f.name), "aria-current": view.active === f.name ? "page" : undefined }, h("span", { text: f.name }), h("span", { class: "n", text: String(f.count) }))),
+          view.none ? h("a", { class: "cat-chip other", href: folderHref(NO_FOLDER), "aria-current": view.active === NO_FOLDER ? "page" : undefined }, h("span", { text: "No folder" }), h("span", { class: "n", text: String(view.none) })) : null,
+        )
+      : null;
+  const tools = view.total > 4 || chips ? h("div", { class: "wf-tools" }, chips, view.total > 4 ? stepSearch : null) : null;
+  const q = stepSearch.value.trim();
+  return [
+    r.folder ? backLink() : null,
+    head(intro),
+    tools,
+    view.items.length
+      ? h("div", { class: "wf-grid step-grid", role: "list" }, view.items.map(stepCard))
+      : h("p", { class: "hint", text: q ? "No reusable step matches “" + q + "”." : "No reusable steps in this folder." }),
+  ];
+}
+
+function stepCard(x) {
+  const used = x.workflowCount ? "Used in " + plural(x.workflowCount, "workflow") : "Not used yet";
+  return h(
+    "a",
+    { class: "wf-card step-card" + (x.problem ? " invalid" : ""), href: stepHref(x.file), role: "listitem" },
+    stepIcon(x),
+    h(
+      "span",
+      { class: "wf-text" },
+      h("span", { class: "wf-top" }, h("b", { text: stepName(x) }), x.problem ? chip("blocked", "Invalid") : null),
+      x.summary && !x.problem ? h("span", { class: "wf-sum" }, ...plainCode(x.summary)) : null,
+      x.problem ? h("span", { class: "wf-problem", text: x.problem }) : null,
+      h("span", { class: "wf-meta" }, x.kind ? STEP_KIND[x.kind] + " · " : null, h("span", { class: x.workflowCount ? "" : "unused", text: used })),
+    ),
+  );
+}
+
+function renderStep(file) {
+  const detail = $("#detail");
+  if (state.stepDefError === "missing") {
+    mounted = null;
+    detail.replaceChildren(notice("Reusable step not found", ["No reusable step in this project has the path ", h("code", { text: file }), "."], h("a", { class: "btn", href: "#/steps", text: "All reusable steps" })));
+    document.title = "Reusable step not found · overmAInd";
+    return;
+  }
+  const def = state.stepDef;
+  if (!def || def.file !== file) {
+    mounted = null;
+    detail.replaceChildren(state.stepDefError === "unavailable" ? notice("Reusable step unavailable", "The reusable steps could not be read. This page retries on the next change.") : skeletonPage());
+    return;
+  }
+  const fresh = !mounted || mounted.kind !== "step" || !detail.contains(mounted.body);
+  if (fresh) mount("step");
+  document.title = stepName(def) + " · Reusable step · overmAInd";
+  const top = $("#detail .page")?.scrollTop ?? 0;
+  const focused = mounted.body.contains(document.activeElement) ? document.activeElement.dataset.keep : null;
+  mounted.body.replaceChildren(...stepPage(def).flat(Infinity).filter(Boolean));
+  if (!fresh) $("#detail .page").scrollTop = top;
+  if (focused) mounted.body.querySelector('[data-keep="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
+  if (fresh) {
+    const title = mounted.body.querySelector("h1");
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * A reusable step, purpose first: what it does, what it reads and what it
+ * reports. Beside that, every workflow step that uses it and where each of
+ * its outcomes leads there. Raw bindings, paths and commands stay one click away.
+ */
+function stepPage(def) {
+  const uses = def.uses;
+  // How many steps use it and how many workflows they are in are different counts.
+  const usedLine = uses.length ? plural(uses.length, "step") + " in " + plural(def.workflowCount, "workflow") : null;
+  const lede = def.problem ? null : def.instructions.find((b) => b.t === "p");
+  const terms = (list, term) => h("dl", { class: "step-terms" }, list.map((x) => [h("dt", {}, term(x.name)), h("dd", {}, x.description ? plainCode(x.description) : h("span", { class: "hint", text: "No description." }))]));
+  const head = h(
+    "header",
+    { class: "step-head" },
+    backLink(),
+    h("div", { class: "title-row" }, stepIcon(def, "head"), h("h1", { text: stepName(def) }), def.problem ? chip("blocked", "Invalid") : null),
+    h("p", { class: "step-meta" }, def.kind ? STEP_KIND[def.kind] + " · " : "Reusable step · ", usedLine ? "used by " + usedLine : h("span", { class: "unused", text: "not used yet" })),
+    // The opening paragraph as authored, code spans included; the summary drops them.
+    lede ? h("p", { class: "step-lede" }, inlineNodes(lede.c)) : def.summary && !def.problem ? h("p", { class: "step-lede", text: def.summary }) : null,
+    def.problem ? h("p", { class: "banner blocked" }, h("b", { text: "This file cannot be read as a reusable step. " }), def.problem) : null,
+  );
+  const contract = def.problem
+    ? null
+    : h(
+        "section",
+        { class: "step-sec step-contract", "aria-label": "Inputs and outcomes" },
+        h("div", { class: "step-block" }, h("h2", { class: "section-title", text: "Inputs" }), def.inputs === null ? h("p", { class: "hint", text: "This step doesn't list its inputs." }) : def.inputs.length ? terms(def.inputs, (n) => h("code", { text: n })) : h("p", { class: "hint", text: "It reads no inputs." })),
+        h("div", { class: "step-block" }, h("h2", { class: "section-title", text: def.outcomes.length > 1 ? "Outcomes" : "Outcome" }), terms(def.outcomes, (n) => h("span", { class: "outcome", text: n }))),
+      );
+  // Instructions of one paragraph are the lede already, shown in full.
+  const instructions = def.problem || (lede && def.instructions.length === 1)
+    ? null
+    : h(
+        "section",
+        { class: "step-sec step-instructions" },
+        h("h2", { class: "section-title", text: "Instructions" }),
+        def.instructions.length
+          ? h("div", { class: "step-prose" }, prose(def.instructions))
+          : h("p", { class: "hint", text: def.kind === "check" ? "A project command reports the outcome. It is under Technical details." : "This step has no instructions." }),
+      );
+  const unreadable = (state.workflows ?? []).filter((w) => w.problem).length;
+  const usedIn = h(
+    "section",
+    { class: "step-sec step-uses" },
+    h("div", { class: "sec-head" }, h("h2", { class: "section-title", text: "Used in" }), usedLine ? h("span", { class: "hint", text: usedLine }) : null),
+    uses.length ? useGroups(def) : h("p", { class: "hint", text: "Not used by any workflow yet." }),
+    unreadable ? h("p", { class: "hint", text: "Some workflows couldn't be read, so this list may be incomplete." }) : null,
+  );
+  const extras = h(
+    "section",
+    { class: "step-sec step-extras", "aria-label": "Using this step" },
+    def.problem ? null : useItGuide(def),
+    disclose(
+      "steptech:" + def.file,
+      "Technical details",
+      h(
+        "dl",
+        { class: "facts" },
+        def.name ? [h("dt", { text: "Name" }), h("dd", { class: "mono", text: def.name })] : null,
+        h("dt", { text: "File" }),
+        h("dd", { class: "mono", text: def.file }),
+        def.check ? [h("dt", { text: "Command" }), h("dd", { class: "mono", text: def.check.join(" ") })] : null,
+        def.outcomes.length ? [h("dt", { text: "Outcomes" }), h("dd", { class: "mono", text: def.outcomes.map((o) => o.name).join(", ") })] : null,
+        h("dt", { text: "Inspect" }),
+        h("dd", {}, copyable("overmaind steps " + (def.name ?? def.file))),
+      ),
+      { cls: "tech" },
+    ),
+  );
+  return [head, h("div", { class: "step-cols" + (def.problem ? " solo" : "") }, h("div", { class: "step-main" }, contract, instructions), h("div", { class: "step-side" }, usedIn, extras))];
+}
+
+/** Every use, grouped by its workflow: the exact step, where each outcome leads there, and what it supplies. */
+function useGroups(def) {
+  const groups = new Map();
+  for (const u of def.uses) groups.set(u.file, [...(groups.get(u.file) ?? []), u]);
+  const ordered = [...groups].sort(([a, x], [b, y]) => (x[0].title ?? fileTitle(a)).localeCompare(y[0].title ?? fileTitle(b)));
+  return h(
+    "ul",
+    { class: "use-groups" },
+    ordered.map(([file, list]) => {
+      const wfTitle = list[0].title ?? fileTitle(file);
+      return h(
+        "li",
+        { class: "use-group" },
+        h("a", { class: "use-wf", href: workflowHref(file) }, workflowIcon(workflowEntry(file), "xs"), h("span", { text: wfTitle })),
+        h(
+          "ul",
+          { class: "use-list" },
+          list.map((u) =>
+            h(
+              "li",
+              { class: "use" },
+              h(
+                "a",
+                { class: "use-step", href: workflowStepHref(file, u.step), "data-keep": "use:" + file + "#" + u.step, "aria-label": u.stepTitle + ", in " + wfTitle + ". Open the step in its workflow" },
+                h("span", { class: "use-title", text: u.stepTitle }),
+                h("span", { class: "use-open", "aria-hidden": "true" }, h("span", { text: "Open" }), icon("next")),
+              ),
+              u.routes.length
+                ? h(
+                    "ul",
+                    { class: "use-routes", "aria-label": "Routes" },
+                    u.routes.map((x) => h("li", {}, def.outcomes.length > 1 || u.routes.length > 1 ? h("span", { class: "outcome", text: x.outcome }) : null, icon("arrow"), h("span", { class: x.to ? "" : "end", text: x.to ? (x.toTitle ?? x.to) : "End" }))),
+                  )
+                : null,
+              u.with.length
+                ? disclose(
+                    "with:" + def.file + ":" + file + "#" + u.step,
+                    "Supplies " + plural(u.with.length, "input"),
+                    h("dl", { class: "facts" }, u.with.map((w) => [h("dt", {}, h("code", { text: w.name })), h("dd", { class: "mono", text: w.value })])),
+                    { cls: "caller-inputs" },
+                  )
+                : null,
+            ),
+          ),
+        ),
+      );
+    }),
+  );
+}
+
+/**
+ * A step to paste into a workflow. `use` paths are relative to the workflow's
+ * own file, so the snippet is written for a chosen workflow folder.
+ */
+function useItGuide(def) {
+  const folders = [...new Set((state.workflows ?? []).map((w) => folderOf(w.file)))].sort();
+  if (!folders.length) folders.push(".overmaind/workflows");
+  const usual = def.uses[0] ? folderOf(def.uses[0].file) : folders.includes(".overmaind/workflows") ? ".overmaind/workflows" : folders[0];
+  const chosen = folders.includes(state.snippetFolder) ? state.snippetFolder : usual;
+  const block = copyable(useSnippet(def, chosen), "snippet");
+  const select = h(
+    "select",
+    {
+      class: "snippet-folder",
+      "data-keep": "snippet-folder",
+      onchange: (e) => {
+        state.snippetFolder = e.target.value;
+        block.querySelector("code").textContent = useSnippet(def, e.target.value);
+      },
+    },
+    folders.map((f) => h("option", { value: f, selected: f === chosen, text: f || "(project root)" })),
+  );
+  return disclose("snippet:" + def.file, "Use it in a workflow", [
+    h("label", { class: "snippet-where" }, h("span", { text: "Workflow folder" }), select),
+    block,
+    def.inputs === null
+      ? h("p", { class: "hint" }, "This step doesn't list its inputs. Without ", h("code", { text: "with" }), ", it receives the run's inputs.")
+      : h("p", { class: "hint", text: def.outcomes.length > 1 ? "Fill in each input, and point each outcome at a step of the workflow." : "Fill in each input." }),
+  ]);
+}
+
 /** The nav names where things stand: what needs a person, and how much there is. */
 function syncNav() {
+  syncBack();
   const nav = $("#topnav");
   if (!nav) return;
   const here = destination();
@@ -955,9 +1267,11 @@ function syncNav() {
     else a.removeAttribute("aria-current");
     const badge = a.querySelector(".nav-count");
     const n = key === "runs" ? attention || live : 0;
-    badge.textContent = n ? String(n) : "";
-    badge.className = "nav-count" + (key === "runs" && attention ? " hot" : "");
-    a.setAttribute("aria-label", key === "runs" ? "Runs" + (attention ? ", " + attention + " need you" : live ? ", " + live + " open" : "") : "Workflows");
+    if (badge) {
+      badge.textContent = n ? String(n) : "";
+      badge.className = "nav-count" + (key === "runs" && attention ? " hot" : "");
+    }
+    a.setAttribute("aria-label", key === "runs" ? "Runs" + (attention ? ", " + attention + " need you" : live ? ", " + live + " open" : "") : key === "steps" ? "Reusable steps" : "Workflows");
   }
 }
 
@@ -984,6 +1298,7 @@ function renderWorkflow(file) {
       h(
         "div",
         { class: "page definition-error" },
+        backLink(),
         h("h1", { text: def.name ?? def.file }),
         h("p", { class: "banner blocked" }, h("b", { text: "This definition cannot be read. " }), def.error),
         h("p", { class: "hint", text: "Other workflows are unaffected. This page updates when the file is saved." }),
@@ -996,6 +1311,7 @@ function renderWorkflow(file) {
   const firstPara = def.description.find((b) => b.t === "p");
   const live = runsOf(def.file).filter(isLive);
   mounted.head.replaceChildren(...[
+    backLink(),
     h(
       "div",
       { class: "title-row" },
@@ -1010,8 +1326,84 @@ function renderWorkflow(file) {
     categoriesOf(def).length ? h("p", { class: "head-cats", "aria-label": "Categories" }, categoriesOf(def).map((c) => h("a", { href: categoryHref(c), title: "Browse " + c }, h("span", { class: "cat-tag", text: c })))) : null,
     ...def.problems.map((p) => h("p", { class: "banner blocked" }, h("b", { text: "Validation · " }), p)),
   ].filter(Boolean));
-  renderSide();
+  // The address names a step to select once the definition is here: a link
+  // from a reusable step's use, Back from one, or a shared address.
+  let reveal = false;
+  if (state.pendingStep !== undefined) {
+    const want = state.pendingStep;
+    state.pendingStep = undefined;
+    if (want !== null && def.steps.some((x) => x.id === want)) {
+      reveal = state.selected !== want;
+      state.selected = want;
+    } else if (want !== null) syncSelectionHash();
+    // An address that names no step clears a step selected before it.
+    else if (state.selected && !isStart(state.selected) && state.selected !== END) {
+      state.selected = null;
+      closeSheet();
+    }
+  }
+  renderSide(reveal ? "forward" : null);
   drawDiagram();
+  if (reveal) {
+    if (narrow()) openSheet();
+    revealNode(state.selected);
+  }
+}
+
+/** Bring a selected node into view on the map, as an arriving link expects. */
+function revealNode(id) {
+  requestAnimationFrame(() => {
+    const n = mounted?.layout?.nodes.find((x) => x.id === id);
+    const board = mounted?.board;
+    if (!n || !board) return;
+    const inY = n.y >= board.scrollTop && n.y + n.h <= board.scrollTop + board.clientHeight;
+    const inX = n.x >= board.scrollLeft && n.x + n.w <= board.scrollLeft + board.clientWidth;
+    if (inY && inX) return;
+    // Not smooth: a live redraw keeps the board's scroll position and would cut it short.
+    board.scrollTo({ top: inY ? board.scrollTop : Math.max(0, n.y - board.clientHeight / 3), left: inX ? board.scrollLeft : Math.max(0, n.x - board.clientWidth / 4) });
+  });
+}
+
+/**
+ * A workflow page's address names its selected step, without adding history:
+ * the address can be shared, and Back from a page opened here returns to the
+ * same selection.
+ */
+function syncSelectionHash() {
+  const r = parseRoute();
+  if (r.kind !== "workflow" || mounted?.kind !== "workflow") return;
+  const id = state.selected && !isStart(state.selected) && state.selected !== END ? state.selected : null;
+  const hash = id ? workflowStepHref(r.file, id) : workflowHref(r.file);
+  if (hash === location.hash) return;
+  history.replaceState(history.state, "", hash);
+  lastHash = hash;
+  lastRoute = parseRoute();
+}
+
+/** The reusable steps a workflow uses, each once, linked to its page. */
+function reusedSteps(def) {
+  const files = [...new Set(def.steps.map((x) => x.shared).filter(Boolean))];
+  if (!files.length) return null;
+  return [
+    h("h2", { class: "label", text: "Reusable steps it uses" }),
+    h("div", { class: "links" }, files.map((file) => h("a", { class: "pill-link reuse", href: stepHref(file) }, stepIcon(stepEntry(file) ?? { kind: def.steps.find((x) => x.shared === file).kind }, "xs"), h("span", { text: stepEntry(file)?.title ?? def.steps.find((x) => x.shared === file).title })))),
+  ];
+}
+
+/**
+ * The way from a step on a workflow's map to the reusable step it uses. Its
+ * file path stays under Technical details.
+ */
+function reuseLink(file, kind) {
+  const entry = stepEntry(file);
+  const n = entry?.workflowCount ?? 0;
+  return h(
+    "a",
+    { class: "reuse-link", href: stepHref(file), title: "Open the reusable step " + (entry?.title ?? file) },
+    stepIcon(entry ?? { kind }, "xs"),
+    h("span", { class: "rl-text" }, h("b", { text: "Reusable step" }), n > 1 ? h("span", { text: " · used in " + plural(n, "workflow") }) : n === 1 ? h("span", { text: " · used only here" }) : null),
+    icon("next", "rl-go"),
+  );
 }
 
 function workflowLink(file, label) {
@@ -1075,17 +1467,20 @@ function startUse(run, start) {
   return h("p", { class: "start-use" }, h("span", {}, "This run started here", began ? [" ", time(began)] : null, "."));
 }
 
-function copyable(text) {
-  const btn = h("button", { type: "button", class: "copy", "aria-label": "Copy command" }, icon("copy"));
+function copyable(text, what = "command") {
+  const code = h("code", { text });
+  const label = "Copy " + what;
+  const btn = h("button", { type: "button", class: "copy", "aria-label": label }, icon("copy"));
+  // It copies what is shown, so the text can change under the button.
   btn.addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(code.textContent);
       btn.classList.add("done");
       btn.setAttribute("aria-label", "Copied");
-      setTimeout(() => (btn.classList.remove("done"), btn.setAttribute("aria-label", "Copy command")), 1400);
+      setTimeout(() => (btn.classList.remove("done"), btn.setAttribute("aria-label", label)), 1400);
     } catch {}
   });
-  return h("div", { class: "command" }, h("pre", {}, h("code", { text })), btn);
+  return h("div", { class: "command" }, h("pre", {}, code), btn);
 }
 
 /**
@@ -1124,6 +1519,7 @@ function workflowOverview(def) {
       : null,
     rest.length ? [h("h2", { class: "label", text: "About" }), prose(rest)] : null,
     def.callers.length ? [h("h2", { class: "label", text: "Used by" }), h("div", { class: "links" }, def.callers.map((c) => workflowLink(c.file, (c.title ?? c.file) + " · " + c.stepTitle)))] : null,
+    reusedSteps(def),
   ].filter(Boolean);
   return [
     ...parts,
@@ -1180,7 +1576,7 @@ function renderRunHead(run, wf) {
       ]
     : null;
   mounted.head.replaceChildren(
-    ...[crumbs,
+    ...[backLink(crumbs),
     h(
       "div",
       { class: "title-row" },
@@ -1440,6 +1836,7 @@ function renderHistory() {
 function selectOverview() {
   state.selected = null;
   if (mounted) mounted.overview = true;
+  syncSelectionHash();
   renderSide("forward");
   drawDiagram();
   if (narrow()) openSheet();
@@ -1449,6 +1846,7 @@ function select(id) {
   state.pinnedEdge = null;
   const was = state.selected;
   state.selected = id;
+  syncSelectionHash();
   renderSide(was === id ? null : "forward");
   drawDiagram();
   if (narrow()) openSheet();
@@ -1459,6 +1857,7 @@ function clearSelection() {
   if (mounted) mounted.overview = false;
   const was = state.selected;
   state.selected = null;
+  syncSelectionHash();
   closeSheet();
   renderSide("back");
   drawDiagram();
@@ -1466,7 +1865,7 @@ function clearSelection() {
 }
 
 function subject() {
-  if (!mounted || mounted.kind === "visit" || mounted.kind === "home") return null;
+  if (!mounted || mounted.kind === "visit" || mounted.kind === "home" || mounted.kind === "step") return null;
   if (mounted.kind === "workflow") {
     const wf = state.definition;
     return wf && !wf.error ? { key: "wf:" + wf.file, wf, run: null } : null;
@@ -1519,6 +1918,7 @@ function stepPanel(wf, id, run) {
   const target = thumbV ? (thumbV.thumbnail.from && typeof thumbV.thumbnail.from.run === "string" ? thumbV.thumbnail.from : { run: run.id, n: thumbV.n }) : null;
   return [
     h("div", { class: "panel-head" }, h("p", { class: "kind k-" + step.kind }, icon(step.kind), h("span", { text: kindLabel(step) })), h("h2", { text: step.title })),
+    full?.shared ? reuseLink(full.shared, step.kind) : null,
     thumbV ? h("a", { class: "panel-preview", href: visitHref(target.run, target.n), "aria-label": "Open " + (thumbV.thumbnail.label || "attachment") }, thumbImg(thumbV.thumbnail.url), h("span", { class: "pp-cap", text: thumbV.thumbnail.label || "Latest result" })) : null,
     latest ? h("a", { class: "btn primary wide", href: visitHref(run.id, latest.n) }, h("span", { text: seen.filter((v) => !v.superseded).length > 1 ? "Open latest attempt" : latest.ended ? "Open this step's result" : "Open the current attempt" }), icon("next")) : null,
     step.summary
@@ -1632,7 +2032,7 @@ function sideContent() {
 
 /** Render the inspector; `dir` animates a change of subject. */
 function renderSide(dir = null) {
-  if (!mounted || mounted.kind === "visit" || mounted.kind === "home") return;
+  if (!mounted || mounted.kind === "visit" || mounted.kind === "home" || mounted.kind === "step") return;
   const exposed = !!(state.selected || mounted.overview);
   const content = sideContent();
   const panel = h("div", { class: "panel" + (dir ? " enter-" + dir : "") }, ...content);
@@ -1813,7 +2213,9 @@ function drawDiagram() {
       ["base", "back", "hot", "hot-back", "taken", "latest", "lit-fwd", "lit-back", "lit-end"].map((k) =>
         s(
           "marker",
-          { id: "arrow-" + k, viewBox: "0 0 10 10", refX: 8.5, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse", markerUnits: "userSpaceOnUse" },
+          // A lit route is drawn three wide and its landing mark sits on the
+          // tip, so its head is larger to stay visible beside the mark.
+          { id: "arrow-" + k, viewBox: "0 0 10 10", refX: 8.5, refY: 5, markerWidth: k.startsWith("lit-") ? 12 : 7, markerHeight: k.startsWith("lit-") ? 12 : 7, orient: "auto-start-reverse", markerUnits: "userSpaceOnUse" },
           s("path", { d: "M1,1.5 L8.5,5 L1,8.5", class: "arrowhead " + k }),
         ),
       ),
@@ -1931,7 +2333,7 @@ function drawDiagram() {
     g.append(
       s("rect", { class: "halo", x: -5, y: -5, width: n.w + 10, height: n.h + 10, rx: 16 }),
       s("rect", { class: "box", width: n.w, height: n.h, rx: 12 }),
-      n.tight ? null : s("svg", { x: 14, y: (n.h - (n.title.length * 19 + (n.status ? n.status.length * 17 + 1 : 0))) / 2 + 1, width: 16, height: 16, viewBox: "0 0 24 24", class: "kind-icon" }, s("path", { d: iconPath(step.kind) })),
+      n.tight ? null : s("svg", { x: 14, y: (n.h - (n.title.length * 19 + (n.status ? n.status.length * 17 + 1 : 0))) / 2 + 1, width: 16, height: 16, viewBox: "0 0 24 24", class: "kind-icon" }, s("path", { d: nodeGlyph(step) })),
     );
     // A confirmed external job: a light travels the card's edge.
     if (isCurrent && current.get(step.id)?.key === "processing") g.append(s("rect", { class: "orbit", width: n.w, height: n.h, rx: 12, pathLength: 100 }));
@@ -2010,6 +2412,7 @@ function renderKey(isRun) {
     ),
     h("p", { class: "key-note", text: "Point at a route, or focus an outcome in the step panel, to light it: the step it leaves gets a dashed outline and the step it reaches is filled." }),
     h("ul", { class: "key-list kinds" }, kind("agent", "Agent step"), kind("check", "Automatic check"), kind("call", "Runs a workflow"), kind("fork", "Runs branches")),
+    isRun ? null : h("p", { class: "key-note", text: "A step that uses a reusable step may show the icon its author chose, in its kind's color." }),
   );
 }
 
@@ -2105,6 +2508,11 @@ function placeTip(ev) {
   routeTip.style.top = Math.max(8, y) + "px";
 }
 
+/**
+ * A node's mark is its kind. On a workflow page, a step that uses a reusable
+ * step shows the glyph that step's author chose instead, in its kind's color.
+ */
+const nodeGlyph = (step) => (step.shared && authoredGlyph(stepEntry(step.shared))) || iconPath(step.kind);
 const iconPath = (kind) => ({ agent: "M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM5 20a7 7 0 0 1 14 0", check: "M5 12.5l4.5 4.5L19 7.5", call: "M4 4h11v11H4zM9 9v11h11V9", fork: "M7 4v5a4 4 0 0 0 4 4h2a4 4 0 0 1 4 4v3M7 20V9" })[kind] ?? "";
 
 // The newest published thumbnail at the right of a step card: its own link to
@@ -2176,13 +2584,26 @@ function render() {
   syncNav();
 }
 
-const depth = (r) => (r.kind === "home" ? 0 : r.kind === "workflow" ? 1 : r.kind === "run" ? 1 + chain(runById(r.id) ?? { parent: null }).length : 9);
+const depth = (r) => (r.kind === "home" ? 0 : r.kind === "workflow" || r.kind === "step" ? 1 : r.kind === "run" ? 1 + chain(runById(r.id) ?? { parent: null }).length : 9);
 
 let lastRoute = parseRoute();
+let lastHash = location.hash;
+let booted = false;
 function navigate() {
   const r = parseRoute();
   const key = routeKey(r);
   const dir = depth(r) >= depth(lastRoute) ? "forward" : "back";
+  // A new history entry remembers the page that led to it, named while that
+  // page is still on screen. Entries met again through Back or Forward keep
+  // what they recorded; a page opened directly records nothing.
+  if (!history.state?.ovm) {
+    const lastKey = routeKey(lastRoute);
+    const from = booted && !goingUp && lastKey !== key ? { key: lastKey, hash: lastHash || "#/", label: pageLabel(lastRoute), home: lastRoute.kind === "home" } : null;
+    history.replaceState({ ...(history.state ?? {}), ovm: true, ovmFrom: from }, "");
+  }
+  goingUp = false;
+  booted = true;
+  lastHash = location.hash;
   lastRoute = r;
   const apply = () => {
     if (key !== state.focus) {
@@ -2207,7 +2628,14 @@ function navigate() {
         state.definition = null;
         state.definitionError = null;
       }
+      if (r.kind !== "step" || state.stepDef?.file !== r.file) {
+        state.stepDef = null;
+        state.stepDefError = null;
+      }
     }
+    // Selected when the workflow's definition is on screen, including after
+    // Back to a page whose address named its selection.
+    state.pendingStep = r.kind === "workflow" ? (r.step ?? null) : undefined;
     render();
     if (state.selected && narrow() && mounted?.kind === "run") openSheet();
   };
@@ -2222,22 +2650,114 @@ function backToRun(runId, step, n) {
   location.hash = "#/run/" + runId;
 }
 
-function goUp() {
-  const r = parseRoute();
-  if (r.kind === "visit") {
-    const v = runById(r.id)?.visits.find((x) => x.n === r.n);
-    return backToRun(r.id, v?.step ?? null, r.n);
+// ---------- back ----------
+// Every page below Runs and Workflows offers one way back. It returns to the
+// page a person came from, as the previous history entry, so the browser's own
+// Back and Forward stay in step with it. A page opened directly goes up a
+// level instead: an attempt to its run, a called run to its caller, a run to
+// Runs, a workflow to Workflows.
+
+/** What a page is called where a way back names it. */
+function pageLabel(r) {
+  if (r.kind === "home") {
+    if (r.category) return "Workflows · " + (r.category === OTHER ? "No category" : r.category);
+    if (r.folder) return "Reusable steps · " + (r.folder === NO_FOLDER ? "No folder" : r.folder);
+    const page = destination(r);
+    return page === "workflows" ? "Workflows" : page === "steps" ? "Reusable steps" : "Runs";
   }
-  const run = r.kind === "run" && state.session && runById(state.session.focus);
-  location.hash = run?.parent ? "#/run/" + run.parent : r.kind === "workflow" ? "#/workflows" : "#/runs";
+  const title = $("#detail h1")?.textContent.trim();
+  // A workflow page names the step selected on it, which Back restores.
+  const selected = r.kind === "workflow" && state.selected && !isStart(state.selected) && state.selected !== END ? state.definition?.steps.find((x) => x.id === state.selected)?.title : null;
+  if (title && selected) return title + " · " + selected;
+  return title || (r.kind === "workflow" ? "Workflow" : r.kind === "step" ? "Reusable step" : r.kind === "run" ? "Run" : "Attempt");
 }
 
-$("#back").addEventListener("click", goUp);
+/** One level up from a page, for a page opened directly. */
+function upTarget(r) {
+  if (r.kind === "visit") {
+    const run = runById(r.id);
+    return { hash: "#/run/" + r.id, label: run ? runName(run) : "Run" };
+  }
+  if (r.kind === "run") {
+    const run = state.session && runById(r.id);
+    const parent = run?.parent && runById(run.parent);
+    return run?.parent ? { hash: "#/run/" + run.parent, label: parent ? runName(parent) : "Calling run" } : { hash: "#/runs", label: "Runs" };
+  }
+  if (r.kind === "workflow") return { hash: "#/workflows", label: "Workflows" };
+  if (r.kind === "step") return { hash: "#/steps", label: "Reusable steps" };
+  return null;
+}
+
+/**
+ * Where Back leads from this page. Runs and Workflows have none of their own;
+ * a category offers one only when a page below them led to it.
+ */
+function backTarget(r = parseRoute()) {
+  const from = history.state?.ovmFrom;
+  if (from && from.key !== routeKey(r) && (r.kind !== "home" || !from.home)) return { ...from, origin: true };
+  return r.kind === "home" ? null : upTarget(r);
+}
+
+// Set just before going up a level, so the page above does not offer a way
+// back down to where the person just left.
+let goingUp = false;
+
+function goBack() {
+  const r = parseRoute();
+  const t = backTarget(r);
+  if (!t) return;
+  if (r.kind === "visit" && t.hash === "#/run/" + r.id) {
+    const v = runById(r.id)?.visits.find((x) => x.n === r.n);
+    state.returnTo = { run: r.id, step: v?.step ?? null, n: r.n };
+  }
+  if (t.origin) return history.back();
+  goingUp = true;
+  location.hash = t.hash;
+}
+
+/**
+ * The page head's way back, named for where it leads. Beside breadcrumbs that
+ * already link that page it says only "Back", and the trail says where.
+ */
+function backLink(crumbs = null) {
+  const t = backTarget();
+  if (!t) return crumbs;
+  const named = crumbs && [...crumbs.querySelectorAll("a")].some((a) => a.getAttribute("href") === t.hash);
+  const link = h(
+    "a",
+    {
+      class: "back-link page-back",
+      href: t.hash || "#/",
+      title: "Back to " + t.label,
+      "aria-label": "Back to " + t.label,
+      onclick: (e) => {
+        if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        goBack();
+      },
+    },
+    icon("back"),
+    h("span", { text: named ? "Back" : t.label }),
+  );
+  return h("div", { class: "head-nav" + (crumbs ? " with-crumbs" : " back-only") }, link, crumbs);
+}
+
+/** The top bar's Back, shown on narrow screens, goes where the page head's does. */
+function syncBack() {
+  const t = backTarget();
+  const btn = $("#back");
+  if (t) app.dataset.back = "";
+  else delete app.dataset.back;
+  btn.setAttribute("aria-label", t ? "Back to " + t.label : "Back");
+  btn.title = t ? "Back to " + t.label : "";
+}
+
+$("#back").addEventListener("click", goBack);
 window.addEventListener("hashchange", navigate);
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.defaultPrevented) return;
   if (sheet.classList.contains("open") || state.selected || mounted?.overview) return clearSelection();
-  if (parseRoute().kind === "visit") goUp();
+  if (parseRoute().kind === "visit") goBack();
 });
 let resizeTimer = 0;
 let wasNarrow = narrow();
@@ -2247,9 +2767,9 @@ window.addEventListener("resize", () => {
     if (narrow() !== wasNarrow) {
       wasNarrow = narrow();
       closeSheet();
-      if (mounted && mounted.kind !== "visit" && mounted.kind !== "home") mounted = null;
+      if (mounted && (mounted.kind === "run" || mounted.kind === "workflow")) mounted = null;
       renderDetail();
-      if (wasNarrow && mounted && mounted.kind !== "visit" && mounted.kind !== "home" && (state.selected || mounted.overview)) openSheet();
+      if (wasNarrow && mounted && (mounted.kind === "run" || mounted.kind === "workflow") && (state.selected || mounted.overview)) openSheet();
     } else if (mounted?.kind === "visit") renderDetail();
     else if (mounted?.kind === "run" || mounted?.kind === "workflow") drawDiagram();
   }, 120);

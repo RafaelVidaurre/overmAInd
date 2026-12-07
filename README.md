@@ -7,19 +7,19 @@ overmAInd is a local CLI for following workflows written in Markdown. An agent i
 With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install the current release:
 
 ```sh
-npx skills add RafaelVidaurre/overmAInd@v0.10.0
+npx skills add RafaelVidaurre/overmAInd@v0.11.0
 ```
 
 Select `overmaind-author`, `overmaind-run`, or both, and choose your agent. Then ask **“Use overmaind-author to create a draft workflow”** or **“Use overmaind-run to follow the draft workflow.”** Each skill includes the built CLI. The first invocation can fetch runtime dependencies into npm's cache. Workflows and run state belong to the project where the agent runs the command.
 
-You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.10.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
+You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.11.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
 
 ### Standalone terminal command
 
 To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.10.0/overmaind-0.10.0.tgz
+npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.11.0/overmaind-0.11.0.tgz
 overmaind --version
 ```
 
@@ -30,7 +30,7 @@ Choose a tag from the [release notes](https://github.com/RafaelVidaurre/overmAIn
 
 Each installed skill runs a release-specific CLI archive so npm caches different releases separately. Use its documented command prefix with `--version` to see the active runtime. `overmaind --version` reports the standalone executable on your PATH. Restart a running viewer after updating it, then refresh any open viewer tabs.
 
-Version 0.10.0 can resume runs created by 0.1.0 through 0.9.0, including outstanding visit claims. Upgrading from 0.5.0 or later keeps storage format 3. For older versions, stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
+Version 0.11.0 can resume runs created by 0.1.0 through 0.10.0, including outstanding visit claims. Upgrading from 0.5.0 or later keeps storage format 3. For older versions, stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
 
 ## Use it in your project
 
@@ -104,12 +104,19 @@ Each visit receives the workflow inputs by default and can see the previous resu
 | Expression | Value |
 | --- | --- |
 | `$input.brief` | Explicit input supplied to this run |
+| `$first` | First completed visit’s result on this run's active path, initially null |
 | `$last` | Previous completed visit’s result, initially null |
 | `$steps.write.document` | Field from the latest completed visit to Write on the active path |
 | `$item` | Current list item while binding a per-item call |
 | `$$5` | Literal string `$5` |
 
-A reported outcome chooses a route. The JSON result carries the work or evidence. An inline routing table declares its outcome labels. A reusable Markdown step can declare `outcomes` in its own flow block, as a list or as a mapping from each outcome to what it means, with a `#` title and instructions beneath it. A workflow step references that file with `use` and supplies its own routing table. Validation checks that it maps every declared outcome exactly once. [Reusable step](.overmaind/steps/editorial/evaluate.md) · [Workflow using it](.overmaind/workflows/editorial/draft.md)
+A reported outcome chooses a route. The JSON result carries the work or evidence. An inline routing table declares its outcome labels.
+
+### Reusable steps
+
+A reusable step handles one visit. Put its title, instructions, `inputs`, and `outcomes` in a Markdown file under `.overmaind/steps/`. The workflow references the file with `use`, binds the inputs with `with`, and maps each outcome to its own route. Use a child workflow for work with its own routes, starts, or multiple visits.
+
+`overmaind steps` lists the reusable steps in a project. `overmaind steps editorial/evaluate` shows a step's contract and where it's used. The viewer's **Reusable steps** page also links each use to its workflow. [Reusable step example](.overmaind/steps/editorial/evaluate.md) · [Workflow using it](.overmaind/workflows/editorial/draft.md)
 
 ### Organizing workflows
 
@@ -122,6 +129,8 @@ categories: [Art, 3D]
 ```
 
 Set `internal: true` on a helper to keep it out of the default workflow list. Its callers can still open it.
+
+A reusable step file accepts the same `icon` and `iconColor` in its flow block. The viewer shows them on the Reusable steps page and on the map nodes that use the step. They only change how the step looks: visits, revisions and claims are unaffected. A step without an icon gets a neutral mark for its kind.
 
 - Icons include `workflow`, `image`, `cube`, `brush`, `pen`, `doc`, `code`, `bug`, `check`, `review`, `package`, `rocket`, `chart`, `data`, `chat`, `search`, `sound`, `video`, `globe` and `gear`.
 - Colors include `gray`, `red`, `orange`, `amber`, `green`, `teal`, `blue`, `indigo`, `violet` and `pink`.

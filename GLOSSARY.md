@@ -12,7 +12,9 @@ People and agents use overmAInd to define reusable project workflows in Markdown
 
 **Visit** — One occurrence of a **step** within a **run**. Following a **route** back to the same step creates another visit.
 
-**Step** — A unit of work described in Markdown that declares its possible **outcomes**. The author chooses its scope, and multiple **workflows** can use the same definition.
+**Step** — A unit of work described in Markdown that declares its possible **outcomes**. A step written inside a **workflow** is an *inline step*.
+
+**Reusable step** — A **step** defined in its own Markdown file with the inputs it needs and the **outcomes** it can report. Each **workflow** using it supplies the inputs and chooses the **routes**.
 
 **Outcome** — A result a **step** can report and a **workflow** can use to select a **route**.
 
