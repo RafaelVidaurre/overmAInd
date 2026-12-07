@@ -19,7 +19,7 @@ You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.11
 To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.11.0/overmaind-0.11.0.tgz
+npm install --global https://github.com/RafaelVidaurre/overmaind/releases/download/v0.11.0/overmaind-0.11.0.tgz
 overmaind --version
 ```
 
