@@ -65,6 +65,10 @@ export interface EdgeDTO {
 
 export interface WorkflowDTO {
   file: string;
+  icon?: string;
+  iconColor?: string;
+  categories?: string[];
+  internal?: true;
   title: string;
   description: string;
   steps: StepDTO[];
@@ -151,6 +155,10 @@ export type BlockDTO =
 
 export interface WorkflowEntryDTO {
   file: string;
+  icon?: string;
+  iconColor?: string;
+  categories?: string[];
+  internal?: true;
   /** Name accepted by `overmaind start`; null outside the workflows directory. */
   name: string | null;
   title: string | null;
@@ -178,6 +186,10 @@ export interface DefinitionStepDTO extends StepDTO {
 
 export interface WorkflowDefinitionDTO {
   file: string;
+  icon?: string;
+  iconColor?: string;
+  categories?: string[];
+  internal?: true;
   name: string | null;
   /** Content revision, matching the one recorded by new runs. */
   revision: string | null;

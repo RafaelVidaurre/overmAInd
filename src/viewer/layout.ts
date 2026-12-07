@@ -99,17 +99,70 @@ export function edges(flow: Workflow): EdgeDTO[] {
   return [...merged.values()];
 }
 
+/**
+ * What a call's outcomes mean when the author described them in the called
+ * workflow instead of at the call. A call that selects a child output equal
+ * to `$last.outcome` reports the outcome the child ended on, so the child
+ * steps that end the run with that outcome describe it. An outcome gets a
+ * meaning only when every such step gives the same non-empty one; a step
+ * without a description, or two different descriptions, leave it without.
+ * A description the call declares itself is kept.
+ */
+export function calledOutcomeNotes(
+  step: Workflow["steps"][number],
+  lookup: (file: string) => Workflow | undefined,
+): Record<string, string> {
+  if (!step.call || !step.select || step.outcomes.length < 2) return {};
+  const child = lookup(step.call);
+  if (!child || child.outputs?.[step.select] !== "$last.outcome") return {};
+  const notes: Record<string, string> = {};
+  for (const outcome of step.outcomes) {
+    if (step.outcomeNotes && Object.hasOwn(step.outcomeNotes, outcome)) continue;
+    const ending = child.steps.filter(
+      (s) => s.outcomes.includes(outcome) && destination(child, s, outcome) === null,
+    );
+    const texts = new Set(ending.map((s) => s.outcomeNotes?.[outcome]?.trim() ?? ""));
+    const [text] = texts;
+    if (ending.length && texts.size === 1 && text) notes[outcome] = text;
+  }
+  return notes;
+}
+
 const cache = new Map<string, WorkflowDTO>();
+
+/**
+ * A workflow for the browser. With `lookup`, a call's outcomes the author
+ * described only in the called workflow carry that description too.
+ */
+export function workflowDTO(
+  flow: Workflow,
+  lookup?: (file: string) => Workflow | undefined,
+): WorkflowDTO {
+  const dto = storedDTO(flow);
+  if (!lookup) return dto;
+  let changed = false;
+  const steps = dto.steps.map((step, i) => {
+    const notes = calledOutcomeNotes(flow.steps[i], lookup);
+    if (!Object.keys(notes).length) return step;
+    changed = true;
+    return { ...step, outcomeNotes: { ...notes, ...step.outcomeNotes } };
+  });
+  return changed ? { ...dto, steps } : dto;
+}
 
 // A stored definition is identified by its content revision, so its DTO can
 // be reused across requests and live updates.
-export function workflowDTO(flow: Workflow): WorkflowDTO {
+function storedDTO(flow: Workflow): WorkflowDTO {
   const key = flow.file + "\n" + flow.revision;
   const hit = cache.get(key);
   if (hit) return hit;
   const dto: WorkflowDTO = {
     file: flow.file,
     title: flow.title,
+    icon: flow.icon,
+    iconColor: flow.iconColor,
+    categories: flow.categories,
+    internal: flow.internal,
     description: flow.description,
     steps: flow.steps.map(stepDTO),
     edges: edges(flow),

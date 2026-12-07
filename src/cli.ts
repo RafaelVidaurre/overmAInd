@@ -373,12 +373,15 @@ function main() {
               file,
               title: f.title,
               description: f.description,
+              categories: f.categories,
+              internal: f.internal,
               inputs: f.inputs.map((input) => ({
                 name: input,
                 ...(f.inputNotes?.[input] ? { description: f.inputNotes[input] } : {}),
               })),
               ...(f.starts
                 ? {
+                    ...(f.startBy ? { startBy: f.startBy } : {}),
                     starts: Object.entries(f.starts).map(([start, s]) => ({
                       name: start,
                       ...s,

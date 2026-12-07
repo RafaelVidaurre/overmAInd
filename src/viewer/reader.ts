@@ -198,7 +198,8 @@ function sessionDTO(db: DatabaseSync, project: string, session: Session, focus: 
   const workflows: Record<string, WorkflowDTO> = {};
   for (const run of Object.values(session.runs)) {
     const flow: Workflow | undefined = session.definitions[run.file];
-    if (flow && !workflows[run.file]) workflows[run.file] = workflowDTO(flow);
+    if (flow && !workflows[run.file])
+      workflows[run.file] = workflowDTO(flow, (file) => session.definitions[file]);
   }
   const runs = Object.values(session.runs).map((r) => runDTO(db, project, session, r));
   // A call displays its own children's evidence even when the run was opened

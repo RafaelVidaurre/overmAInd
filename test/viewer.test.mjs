@@ -754,3 +754,331 @@ test("a human opens the exact review and the diagram shows the publication attac
   } finally { db.close(); }
   assert.equal((await fetch(content, { headers: { Range: "bytes=3-9" } })).status, 409);
 });
+
+const STAGE = `# Settle a stage
+
+\`\`\`flow
+outputs:
+  outcome: $last.outcome
+\`\`\`
+
+## Read the stage
+
+\`\`\`flow
+outcomes:
+  settled: "The stage is accepted."
+  work: "The stage needs work."
+  recheck: "A stage this one builds on is no longer accepted."
+\`\`\`
+
+Read it.
+
+| Outcome | Next step |
+| --- | --- |
+| settled | [end](#end) |
+| work | [Do the work](#do-the-work) |
+| recheck | [end](#end) |
+
+## Do the work
+
+Do it.
+
+| Outcome | Next step |
+| --- | --- |
+| done | [Read the stage](#read-the-stage) |
+`;
+
+const PIPELINE = `# Pipeline
+
+\`\`\`flow
+inputs:
+  topic: "What to make."
+  sketch: "A sketch you already have."
+starts:
+  topic:
+    at: first
+    inputs: [topic]
+    description: "Make it from a topic"
+  sketch:
+    at: adopt
+    inputs: [sketch]
+    description: "Begin from a sketch you already have"
+\`\`\`
+
+## First
+
+Make the first stage.
+
+## Adopt
+
+Adopt the sketch.
+
+## Second
+
+\`\`\`flow
+call: ./stage.md
+select: outcome
+\`\`\`
+
+| Outcome | Next step |
+| --- | --- |
+| settled | [Third](#third) |
+| recheck | [First](#first) |
+
+## Third
+
+\`\`\`flow
+call: ./stage.md
+select: outcome
+outcomes:
+  settled: "Third is accepted."
+  recheck: "Go back and check every stage again."
+\`\`\`
+
+| Outcome | Next step |
+| --- | --- |
+| settled | [end](#end) |
+| recheck | [First](#first) |
+`;
+
+test("a call's outcomes carry the meaning its called workflow gives the outcome it ended on", async (t) => {
+  const { project, cli, viewer } = await fixture(t);
+  await writeFile(join(project, ".overmaind/workflows/stage.md"), STAGE);
+  await writeFile(join(project, ".overmaind/workflows/pipeline.md"), PIPELINE);
+  const base = await viewer();
+  const notes = (wf, id) => wf.steps.find((s) => s.id === id).outcomeNotes;
+
+  const def = (await definition(base, ".overmaind/workflows/pipeline.md")).body;
+  assert.deepEqual(notes(def, "second"), {
+    settled: "The stage is accepted.",
+    recheck: "A stage this one builds on is no longer accepted.",
+  });
+  assert.deepEqual(notes(def, "third"), { settled: "Third is accepted.", recheck: "Go back and check every stage again." }, "the call's own descriptions win");
+  assert.deepEqual(notes(def, "first"), {}, "an agent step without descriptions gets none");
+
+  // A run shows the same meanings from the definitions it recorded.
+  const started = await cli("start", "pipeline", "--start", "sketch", "--input", '{"sketch":"a.png"}');
+  const session = (await getJSON(base, "/api/runs/" + started.run)).body;
+  assert.equal(session.runs[0].start, "sketch");
+  assert.deepEqual(notes(session.workflows[".overmaind/workflows/pipeline.md"], "second").recheck, "A stage this one builds on is no longer accepted.");
+
+  // A workflow other workflows call starts directly too, as the viewer's
+  // start command says.
+  assert.deepEqual(def.callers.map((c) => c.step), []);
+  assert.equal((await definition(base, ".overmaind/workflows/stage.md")).body.callers.length, 2);
+  const direct = await cli("start", "stage");
+  assert.equal(direct.workflow, ".overmaind/workflows/stage.md");
+  assert.equal(direct.step, "read-the-stage");
+});
+
+test("a repeated outcome label is drawn once, again where a run went back, and on routes in focus", async () => {
+  const { visibleLabels } = await import(new URL("../assets/viewer/graph.js", import.meta.url));
+  const edge = (id, text, y, loop) => ({ id, label: { text, y }, loop });
+  const edges = [
+    edge("a", "recheck", 10, true),
+    edge("b", "recheck", 20, true),
+    edge("c", "recheck", 30, true),
+    edge("s1", "settled", 15, false),
+    edge("s2", "settled", 25, false),
+    edge("s3", "settled", 35, false),
+    edge("x", "redo", 40, true),
+    { id: "plain", label: null },
+  ];
+  const ids = (set) => [...set].map((e) => e.id).sort();
+  assert.deepEqual(ids(visibleLabels(edges)), ["a", "s1", "x"], "one label for each repeated outcome");
+  const taken = new Set(["b", "s2", "s3"]);
+  assert.deepEqual(
+    ids(visibleLabels(edges, { taken: (e) => (taken.has(e.id) ? 1 : 0) })),
+    ["b", "s2", "x"],
+    "the loop a run took keeps its label; an untaken one does not stand in for it",
+  );
+  assert.deepEqual(ids(visibleLabels(edges, { focus: (e) => e.id === "c" })), ["a", "c", "s1", "x"]);
+});
+
+// A child whose two ending steps both report `settled` and `recheck`.
+const twoEnds = (title, a, b) => `# ${title}
+
+\`\`\`flow
+outputs:
+  outcome: $last.outcome
+\`\`\`
+
+## First look
+${a ? `\n\`\`\`flow\noutcomes:\n  settled: ${JSON.stringify(a)}\n  recheck: "Look again."\n\`\`\`\n` : ""}
+Look.
+
+| Outcome | Next step |
+| --- | --- |
+| settled | [end](#end) |
+| recheck | [Second look](#second-look) |
+
+## Second look
+${b ? `\n\`\`\`flow\noutcomes:\n  settled: ${JSON.stringify(b)}\n  recheck: "Look again."\n\`\`\`\n` : ""}
+Look again.
+
+| Outcome | Next step |
+| --- | --- |
+| settled | [end](#end) |
+| recheck | [end](#end) |
+`;
+
+const callTo = (id, file, next, own = "") => `## ${id}
+
+\`\`\`flow
+call: ./${file}
+select: outcome${own}
+\`\`\`
+
+| Outcome | Next step |
+| --- | --- |
+| settled | [${next}](#${next}) |
+| recheck | [end](#end) |
+`;
+
+test("a call inherits an outcome's meaning only when every step that ends its child with that outcome gives the same one", async (t) => {
+  const { project, viewer } = await fixture(t);
+  const files = {
+    "agree.md": twoEnds("Agree", "Accepted.", "Accepted."),
+    "missing.md": twoEnds("Missing", "Accepted.", null),
+    "differ.md": twoEnds("Differ", "Accepted.", "Approved."),
+    "parent.md": `# Parent\n\n${callTo("Agree", "agree.md", "missing")}\n${callTo("Missing", "missing.md", "differ")}\n${callTo("Differ", "differ.md", "own")}\n${callTo("Own", "agree.md", "end", '\noutcomes:\n  settled: ""\n  recheck: "Start over."')}`,
+  };
+  for (const [file, text] of Object.entries(files)) await writeFile(join(project, ".overmaind/workflows", file), text);
+  const base = await viewer();
+  const def = (await definition(base, ".overmaind/workflows/parent.md")).body;
+  assert.equal(def.error, null, def.error); assert.deepEqual(def.problems, []);
+  const notes = (id) => def.steps.find((s) => s.id === id).outcomeNotes;
+  assert.deepEqual(notes("agree"), { settled: "Accepted.", recheck: "Look again." }, "both ending steps agree");
+  assert.deepEqual(notes("missing"), {}, "one ending step says nothing, so neither outcome is described");
+  assert.deepEqual(notes("differ"), { recheck: "Look again." }, "two different descriptions of settled leave it undescribed");
+  // A call's own description wins; one it leaves empty is no description.
+  assert.deepEqual(notes("own"), { settled: "Accepted.", recheck: "Start over." });
+});
+
+test("the viewer's start command runs exactly as copied, for odd paths and for each of several starts", async (t) => {
+  const { startCommand } = await import(new URL("../assets/viewer/ui.js", import.meta.url));
+  const { project, state, cli, viewer } = await fixture(t);
+  // `overmaind` on PATH, as a person copying the command would have it.
+  const bins = join(project, "..", "bin");
+  await mkdir(bins);
+  await writeFile(join(bins, "overmaind"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(bin)} "$@"\n`, { mode: 0o755 });
+  const run = (command) =>
+    exec("/bin/sh", ["-c", command + " --json"], { cwd: project, env: { ...process.env, OVERMAIND_STATE_DIR: state, PATH: bins + ":" + process.env.PATH } }).then((r) => JSON.parse(r.stdout));
+
+  const odd = ".overmaind/workflows/team's tidy up.md";
+  await writeFile(join(project, odd), "# Tidy\n\n## List\n\nList stale branches.\n");
+  await writeFile(join(project, ".overmaind/workflows/pipeline.md"), PIPELINE);
+  await writeFile(join(project, ".overmaind/workflows/stage.md"), STAGE);
+  const listed = await cli("list");
+  const tidy = listed.find((w) => w.file === odd);
+  assert.equal(tidy.name, "team's tidy up");
+
+  for (const target of [tidy.name, odd]) {
+    const command = startCommand(target, { name: null, inputs: [] });
+    const started = await run(command);
+    assert.equal(started.workflow, odd, command);
+    assert.equal(started.step, "list");
+  }
+
+  const base = await viewer();
+  const pipeline = (await definition(base, ".overmaind/workflows/pipeline.md")).body;
+  assert.equal(pipeline.starts.length, 2);
+  for (const start of pipeline.starts) {
+    const command = startCommand("pipeline", start);
+    assert.match(command, /^overmaind start pipeline --start [a-z]+ --input '\{"[a-z]+":"<[a-z]+>"\}'$/);
+    const started = await run(command);
+    assert.equal(started.workflow, ".overmaind/workflows/pipeline.md", command);
+    const session = (await getJSON(base, "/api/runs/" + started.run)).body;
+    assert.equal(session.runs.find((r) => r.id === started.run).start, start.name, command);
+  }
+});
+
+test("steps a run takes one of sit side by side, each under the start or outcome that leads to it", () => {
+  const step = (id, outcomes = ["done"]) => ({ id, title: id.replace(/-/g, " "), kind: "agent", summary: "", call: null, start: null, forks: [], each: false, parallel: null, outcomes, outcomeNotes: {} });
+  const edge = (from, to, outcomes = [], loop = false) => ({ id: from + "→" + to, from, to, outcomes, loop });
+  const start = (name, at) => ({ name, at, description: "Start " + name, inputs: [] });
+  // Two starts, each into its own first step, merging into one review that can send the work back.
+  const twoWays = {
+    file: "two.md",
+    title: "Two ways",
+    description: "",
+    steps: [step("write"), step("adopt"), step("review", ["settled", "recheck"]), step("publish")],
+    edges: [
+      edge("@start:topic", "write"),
+      edge("@start:draft", "adopt"),
+      edge("write", "review"),
+      edge("adopt", "review"),
+      edge("review", "publish", ["settled"]),
+      edge("review", "write", ["recheck"], true),
+      edge("publish", "@end"),
+    ],
+    starts: [start("topic", "write"), start("draft", "adopt")],
+  };
+  // A choice between creating and providing, and a second start that brings its own.
+  const choice = {
+    file: "choice.md",
+    title: "Choice",
+    description: "",
+    steps: [step("choose", ["create", "supply"]), step("make"), step("given"), step("provided"), step("turnaround", ["settled", "recheck"]), step("finish")],
+    edges: [
+      edge("@start:brief", "choose"),
+      edge("@start:image", "given"),
+      edge("choose", "make", ["create"]),
+      edge("choose", "provided", ["supply"]),
+      edge("make", "turnaround"),
+      edge("given", "turnaround"),
+      edge("provided", "turnaround"),
+      edge("turnaround", "finish", ["settled"]),
+      edge("turnaround", "make", ["recheck"], true),
+      edge("finish", "@end"),
+    ],
+    starts: [start("brief", "choose"), start("image", "given")],
+  };
+  const at = (layout, id) => layout.nodes.find((n) => n.id === id);
+  for (const width of [960, 360]) {
+    assertDrawn(twoWays, width);
+    const L = layoutWorkflow(twoWays, { width, compact: width < 600 });
+    assert.equal(at(L, "write").y, at(L, "adopt").y, `alternatives share a row at ${width}`);
+    assert.ok(at(L, "write").x < at(L, "adopt").x);
+    // Each start sits over the column it begins.
+    assert.equal(at(L, "@start:topic").x, at(L, "write").x);
+    assert.equal(at(L, "@start:draft").x, at(L, "adopt").x);
+    assert.ok(at(L, "review").y > at(L, "adopt").y + at(L, "adopt").h);
+  }
+  assertDrawn(choice, 960);
+  const wide = layoutWorkflow(choice, { width: 960 });
+  // Outcomes of one step fan out into one row; the step entered by its own start goes last.
+  assert.deepEqual(
+    wide.nodes.filter((n) => n.alternatives).sort((a, b) => a.x - b.x).map((n) => n.id),
+    ["make", "provided", "given"],
+  );
+  assert.ok(wide.nodes.filter((n) => n.alternatives).every((n) => n.w >= 160));
+  // Too narrow for three readable columns: one step per row, still fully drawn.
+  assertDrawn(choice, 360);
+  const narrow = layoutWorkflow(choice, { width: 360, compact: true });
+  assert.ok(!narrow.nodes.some((n) => n.alternatives));
+});
+
+test("the Workflows page lists every workflow once, by category, and sets apart only those marked internal", async () => {
+  const { browseWorkflows, categoriesOf, OTHER } = await import(new URL("../assets/viewer/ui.js", import.meta.url));
+  const entries = [
+    { file: "prop.md", title: "Static prop", summary: "A prop", categories: ["Art", "3D"] },
+    { file: "concept.md", title: "Concept image", summary: "An image", categories: [" art ", "Images"] },
+    { file: "tidy.md", title: "Tidy", summary: "Remove stale branches" },
+    { file: "stage.md", title: "Jam recipe stage", summary: "One stage", internal: true, categories: ["Art"] },
+  ];
+  assert.deepEqual(categoriesOf(entries[1]), ["art", "Images"]);
+  const all = browseWorkflows(entries);
+  // A called workflow is an ordinary entry; only internal: true sets one apart.
+  assert.deepEqual(all.items.map((w) => w.file), ["concept.md", "prop.md", "tidy.md"]);
+  assert.deepEqual(all.internal.map((w) => w.file), ["stage.md"]);
+  // Categories match case-insensitively and count each workflow once.
+  assert.deepEqual(all.categories.map((c) => [c.name, c.count]), [["3D", 1], ["art", 2], ["Images", 1]]);
+  assert.equal(all.other, 1);
+  assert.deepEqual(browseWorkflows(entries, { category: "ART" }).items.map((w) => w.file), ["concept.md", "prop.md"]);
+  assert.deepEqual(browseWorkflows(entries, { category: OTHER }).items.map((w) => w.file), ["tidy.md"]);
+  assert.equal(browseWorkflows(entries, { category: "Missing" }).active, null);
+  assert.deepEqual(browseWorkflows(entries, { query: "stale" }).items.map((w) => w.file), ["tidy.md"]);
+  // Without any categories there is no "no category" filter to offer.
+  assert.equal(browseWorkflows([entries[2]]).other, 0);
+});

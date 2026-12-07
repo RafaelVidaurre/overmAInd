@@ -670,6 +670,27 @@ with: {sketch: "drafts/a.png"}
   const campaign = await cli("start", "campaign");
   assert.equal(campaign.step, "adopt");
   assert.deepEqual(campaign.inputs, { sketch: "drafts/a.png" });
+
+  // Automatic entry is author opt-in. Match by the whole set of keys, and
+  // use the same rule for a caller whose bindings already supply those keys.
+  const poster = (await readFile(join(project, ".overmaind/workflows/poster.md"), "utf8"))
+    .replace("starts:", "startBy: inputs\nicon: Image\niconColor: Violet\ncategories: [Art, Editorial]\ninternal: true\nstarts:");
+  await write(".overmaind/workflows/poster.md", poster);
+  const automatic = await cli("start", "poster", "--input", '{"sketch":"found.png"}');
+  assert.equal(automatic.step, "adopt");
+  const metadata = await cli("show", "poster");
+  assert.equal(metadata.startBy, "inputs");
+  assert.equal(metadata.icon, "image");
+  assert.equal(metadata.iconColor, "violet");
+  const entry = (await cli("list")).find((workflow) => workflow.name === "poster");
+  assert.deepEqual(entry.categories, ["Art", "Editorial"]);
+  assert.equal(entry.internal, true);
+  await assert.rejects(cli("start", "poster", "--input", '{"brief":"Fair","sketch":"found.png"}'), { code: "START_REQUIRED" });
+  const called = (await readFile(join(project, ".overmaind/workflows/campaign.md"), "utf8"))
+    .replace("start: sketch\n", "");
+  await write(".overmaind/workflows/campaign.md", called);
+  assert.equal((await cli("start", "campaign")).step, "adopt");
+
 });
 
 test("a start must supply every input its reachable steps read", async (t) => {

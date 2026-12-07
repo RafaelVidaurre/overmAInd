@@ -4,13 +4,14 @@
 //
 // Every page answers one question first and keeps the rest one interaction
 // away:
-//   home      What needs me, and what is running?
+//   runs      What needs me, what is running, and what ran before?
+//   workflows What can this project run?
 //   workflow  What does this workflow do, and how does it start?
 //   run       Where is this run now, and does it need me?
 //   visit     What did this attempt produce? (visit.js)
 
-import { END, isStart, kindLabel, layoutWorkflow, pathOf, THUMB } from "/assets/graph.js";
-import { $, STATUS_LABEL, ago, chip, disclose, h, icon, narrow, plainCode, plural, reducedMotion, s, shortId, span, time, viewTransition } from "/assets/ui.js";
+import { END, isStart, kindLabel, layoutWorkflow, pathOf, THUMB, visibleLabels } from "/assets/graph.js";
+import { $, OTHER, STATUS_LABEL, WORKFLOW_COLORS, WORKFLOW_ICONS, ago, browseWorkflows, categoriesOf, chip, disclose, h, icon, isInternal, narrow, plainCode, plural, reducedMotion, s, shortId, span, startCommand, time, viewTransition, workflowIcon } from "/assets/ui.js";
 import { createVisits, visitHref } from "/assets/visit.js";
 
 // ---------- state ----------
@@ -48,6 +49,7 @@ const lightRender = (diagram) => {
       if (diagram) drawDiagram();
       if (mounted.kind === "run") renderNow();
     } else if (mounted?.kind === "home") renderHome();
+    syncNav();
   }, 16);
 };
 const visitView = createVisits({
@@ -80,10 +82,26 @@ function parseRoute() {
     try {
       return { kind: "workflow", file: decodeURIComponent(wf[1]) };
     } catch {}
-  return { kind: "home" };
+  // The two top-level destinations. The bare root shows Runs once there are
+  // any, and Workflows before that.
+  if (/^#\/runs\/?$/.test(location.hash)) return { kind: "home", page: "runs" };
+  if (/^#\/workflows\/?$/.test(location.hash)) return { kind: "home", page: "workflows" };
+  const category = /^#\/workflows\/category\/(.+)$/.exec(location.hash);
+  if (category)
+    try {
+      return { kind: "home", page: "workflows", category: decodeURIComponent(category[1]) };
+    } catch {}
+  return { kind: "home", page: null };
 }
 
-const routeKey = (r = parseRoute()) => (r.kind === "run" ? r.id : r.kind === "visit" ? r.id + "/visit/" + r.n : r.kind === "workflow" ? "wf:" + r.file : "home");
+const routeKey = (r = parseRoute()) => (r.kind === "run" ? r.id : r.kind === "visit" ? r.id + "/visit/" + r.n : r.kind === "workflow" ? "wf:" + r.file : "home:" + (r.page ?? "") + (r.category ? ":" + r.category : ""));
+const categoryHref = (name) => "#/workflows/category/" + encodeURIComponent(name);
+/** Which top-level destination a route shows or belongs to. */
+function destination(r = parseRoute()) {
+  if (r.kind === "workflow") return "workflows";
+  if (r.kind !== "home") return "runs";
+  return r.page ?? (state.runs === null ? null : state.runs.length ? "runs" : "workflows");
+}
 const isRunRoute = (r) => r.kind === "run" || r.kind === "visit";
 const workflowHref = (file) => "#/workflow/" + encodeURIComponent(file);
 const workflowEntry = (file) => state.workflows?.find((w) => w.file === file);
@@ -148,7 +166,8 @@ async function refresh() {
         state.workflows = workflows.value ?? [];
         state.workflowsError = null;
       }
-      if (r.kind === "home" && state.runs) await loadTrees();
+      // Live run trees name what needs a person, on the Runs page and in the nav.
+      if (state.runs) await loadTrees();
       if (failures.length === 4 - [session, definition].filter((x) => x === null).length) setLive("offline", "Offline");
       else if (failures.some((m) => STORAGE_ERRORS.includes(m))) setLive("offline", failures.find((m) => STORAGE_ERRORS.includes(m)));
       else if (!failures.length && streamOpen) setLive("live", "Live");
@@ -394,6 +413,19 @@ function calledTitle(file) {
   return known ?? file.split("/").pop().replace(/\.md$/, "");
 }
 
+/** A start of a called workflow, by its description when this page knows it. */
+function calledStartTitle(file, name) {
+  const wf = state.session?.workflows[file] ?? (state.definition?.file === file ? state.definition : null);
+  return wf?.starts.find((x) => x.name === name)?.description ?? name;
+}
+
+/** "Start" for a single start; otherwise the start, as its author describes it. */
+function startLabel(wf, id) {
+  const name = id.includes(":") ? id.slice(id.indexOf(":") + 1) : null;
+  const start = wf.starts.find((x) => x.name === name);
+  return start && wf.starts.length > 1 ? "Start · " + startTitle(wf, start) : "Start";
+}
+
 /** The newest thumbnail in a run's subtree, with the visit it opens. */
 function latestThumb(sess, run) {
   let best = null;
@@ -515,7 +547,8 @@ function mountInner(kind) {
   }
   const canvas = h("div", { class: "canvas" });
   const locate = h("button", { type: "button", class: "locate", hidden: true, onclick: () => scrollToNow(true) }, icon("next", "dir"), h("span"));
-  const board = h("section", { class: "board", "aria-label": "Workflow diagram" }, canvas, locate);
+  const key = h("details", { class: "graph-key" }, h("summary", {}, icon("info"), h("span", { text: "Key" })), h("div", { class: "key-body" }));
+  const board = h("section", { class: "board", "aria-label": "Workflow diagram" }, h("div", { class: "key-dock" }, key), canvas, locate);
   board.addEventListener("scroll", () => syncLocate(), { passive: true });
   const side = h("aside", { class: "inspector", "aria-label": "Details" });
   const tabs = kind === "run" ? h("div", { class: "tabs", role: "tablist", "aria-label": "Run views" }) : null;
@@ -545,6 +578,7 @@ function mountInner(kind) {
     canvas,
     board,
     locate,
+    key,
     side,
     tabs,
     history: kind === "run" ? h("section", { class: "history-pane", "aria-label": "History" }) : null,
@@ -583,7 +617,7 @@ function renderDetail() {
   if (r.kind === "workflow") return renderWorkflow(r.file);
   if (state.sessionError === "missing") {
     mounted = null;
-    detail.replaceChildren(notice("Run not found", "This project has no run with that ID. It may have been pruned.", h("a", { class: "btn", href: "#/", text: "Go home" })));
+    detail.replaceChildren(notice("Run not found", "This project has no run with that ID. It may have been pruned.", h("a", { class: "btn", href: "#/runs", text: "All runs" })));
     return;
   }
   if (!state.session) {
@@ -608,7 +642,7 @@ function renderDetail() {
   if (!mounted || mounted.kind !== "run" || !detail.contains(mounted.head)) mount("run");
   const run = runById(state.session.focus);
   if (!run) {
-    detail.replaceChildren(notice("Run not found", "This run is not part of the loaded run tree.", h("a", { class: "btn", href: "#/", text: "Go home" })));
+    detail.replaceChildren(notice("Run not found", "This run is not part of the loaded run tree.", h("a", { class: "btn", href: "#/runs", text: "All runs" })));
     mounted = null;
     return;
   }
@@ -632,18 +666,27 @@ function skeletonPage() {
 // ---------- home ----------
 
 function renderHome() {
-  document.title = "overmAInd";
+  const page = destination();
+  document.title = (page === "workflows" ? "Workflows" : page === "runs" ? "Runs" : "overmAInd") + ($("#project").textContent ? " · " + $("#project").textContent : "") + (page ? " · overmAInd" : "");
   const body = mounted.body;
+  body.dataset.page = page ?? "";
   if (state.runs === null && state.workflows === null) {
     if (state.runsError || state.workflowsError) body.replaceChildren(notice("Nothing to show yet", storageHint(state.runsError)));
     else body.replaceChildren(skeletonPage());
     return;
   }
-  const runs = state.runs ?? [];
-  const live = runs.filter(isLive);
-  const done = runs.filter((r) => !isLive(r));
+  const typing = document.activeElement === wfSearch ? [wfSearch.selectionStart, wfSearch.selectionEnd] : null;
+  body.replaceChildren(...(page === "workflows" ? workflowsPage() : runsPage()).filter(Boolean));
+  if (typing && wfSearch.isConnected) {
+    wfSearch.focus({ preventScroll: true });
+    wfSearch.setSelectionRange(...typing);
+  }
+}
+
+/** Work a person can act on across every live run, most urgent first. */
+function attentionItems() {
   const attention = [];
-  for (const r of live) {
+  for (const r of (state.runs ?? []).filter(isLive)) {
     const sess = state.trees.get(r.id)?.session;
     if (!sess) {
       if (r.status === "blocked") attention.push({ kind: "blocked", summary: r });
@@ -652,19 +695,43 @@ function renderHome() {
     const root = runIn(sess, sess.root);
     for (const f of frontier(sess, root)) if (ATTENTION.has(f.status)) attention.push({ kind: f.status, summary: r, sess, ...f });
   }
-  attention.sort((a, b) => WORK_RANK[a.kind] - WORK_RANK[b.kind]);
-  const sections = [];
-  sections.push(h("div", { class: "home-head" }, h("h1", { text: $("#project").textContent || "Workflows" }), h("p", { class: "home-sub", text: homeLine(attention, live) })));
-  if (state.runsError) sections.push(h("p", { class: "banner blocked", text: storageHint(state.runsError) }));
-  if (attention.length)
-    sections.push(section("Needs attention", h("div", { class: "attn-list" }, attention.map(attnCard)), "attention"));
-  if (live.length) sections.push(section("Open runs", h("div", { class: "run-grid" }, live.map(runCard))));
-  sections.push(workflowSection());
-  if (done.length)
-    sections.push(
-      disclose("home:earlier", "Earlier runs · " + done.length, h("ul", { class: "rows" }, done.map(earlierRow)), { cls: "earlier" }),
-    );
-  body.replaceChildren(...sections.filter(Boolean));
+  return attention.sort((a, b) => WORK_RANK[a.kind] - WORK_RANK[b.kind]);
+}
+
+function pageHead(title, sub) {
+  return h("div", { class: "home-head" }, h("h1", { text: title }), sub ? h("p", { class: "home-sub" }, sub) : null);
+}
+
+function runsPage() {
+  const runs = state.runs ?? [];
+  const live = runs.filter(isLive);
+  const done = runs.filter((r) => !isLive(r));
+  const attention = attentionItems();
+  if (!runs.length && !state.runsError)
+    return [
+      pageHead("Runs"),
+      h("div", { class: "empty" }, h("p", {}, "No runs yet. Ask your agent to start one of this project's ", h("a", { href: "#/workflows", text: "workflows" }), ".")),
+    ];
+  // A run asking for a person is shown once, in Needs you.
+  const asking = new Set(attention.map((a) => a.summary.id));
+  const open = live.filter((r) => !asking.has(r.id));
+  const current = [
+    attention.length ? section("Needs you", h("div", { class: "attn-list" }, attention.map(attnCard)), "attention") : null,
+    open.length ? section(attention.length ? "Also open" : "Open", h("div", { class: "run-grid" }, open.map(runCard))) : null,
+  ].filter(Boolean);
+  const list = [
+    h("ul", { class: "rows run-rows" }, done.slice(0, state.runsAll ? done.length : 12).map(earlierRow)),
+    done.length > 12 && !state.runsAll ? h("button", { type: "button", class: "link-button more-rows", text: "Show all " + done.length, onclick: () => ((state.runsAll = true), renderHome()) }) : null,
+  ];
+  // Only beside open work do earlier runs need their own heading.
+  const finished = !done.length ? null : current.length ? section("Earlier", list, "earlier") : h("section", { class: "home-section earlier" }, list);
+  return [
+    pageHead("Runs", homeLine(attention, live)),
+    state.runsError ? h("p", { class: "banner blocked", text: storageHint(state.runsError) }) : null,
+    // Open work leads; with both, earlier runs take a column beside it on a
+    // wide screen rather than trailing below.
+    current.length && finished ? h("div", { class: "runs-split" }, h("div", { class: "runs-main" }, current), finished) : [...current, finished],
+  ].flat();
 }
 
 // Decisions the workflow asked for, work an agent handed back, and runs that
@@ -683,7 +750,7 @@ function homeLine(attention, live) {
     const jobs = [...state.trees.values()].flatMap((t) => frontier(t.session, runIn(t.session, t.session.root))).filter((f) => f.status === "processing").length;
     return plural(live.length, "open run") + (jobs ? " · " + plural(jobs, "job") + " processing" : "") + ". Nothing is asking for you.";
   }
-  return state.runs?.length ? "No runs are open." : "No runs yet. Start a workflow from your agent.";
+  return null;
 }
 
 function section(title, content, cls = "") {
@@ -735,7 +802,7 @@ function runCard(r) {
   return h(
     "a",
     { class: "run-card", href: "#/run/" + r.id },
-    h("span", { class: "rc-thumb" }, thumb ? thumbImg(thumb.url) : h("span", { class: "thumb ph", "aria-hidden": "true" }, icon("doc"))),
+    h("span", { class: "rc-thumb" + (thumb ? "" : " no-thumb") }, thumb ? thumbImg(thumb.url) : workflowIcon(workflowEntry(r.workflow))),
     h(
       "span",
       { class: "rc-body" },
@@ -755,39 +822,143 @@ function compactNames(names) {
 }
 
 function earlierRow(r) {
-  return h("li", {}, h("a", { class: "row-link", href: "#/run/" + r.id }, h("span", { class: "row-title" }, h("span", { class: "row-name", text: summaryName(r) }), summaryWorkflow(r) ? h("span", { class: "run-wf", text: summaryWorkflow(r) }) : null), chip(r.status), h("span", { class: "row-meta" }, time(r.finished ?? r.updated))));
-}
-
-function workflowSection() {
-  if (state.workflows === null)
-    return section("Workflows", state.workflowsError ? h("p", { class: "hint", text: "The workflow definitions could not be read." }) : h("div", { class: "wf-grid" }, h("div", { class: "sk sk-card" }), h("div", { class: "sk sk-card" })));
-  if (!state.workflows.length)
-    return section(
-      "Workflows",
-      h("div", { class: "empty" }, h("p", {}, "Add Markdown workflows under ", h("code", { text: ".overmaind/workflows" }), " or run ", h("code", { text: "overmaind new NAME" }), ".")),
-    );
-  const calledByOthers = new Set(state.workflows.flatMap((w) => w.calls));
-  const card = (w) => {
-    const live = runsOf(w.file).filter(isLive).length;
-    return h(
-      "a",
-      { class: "wf-card" + (w.problem ? " invalid" : ""), href: workflowHref(w.file) },
-      h("span", { class: "wf-top" }, h("b", { text: w.title ?? w.name ?? w.file }), w.problem ? chip("blocked", "Invalid") : live ? h("span", { class: "wf-live", text: plural(live, "open run") }) : null),
-      w.summary && !w.problem ? h("span", { class: "wf-sum", text: w.summary }) : null,
-      w.problem ? h("span", { class: "wf-problem", text: w.problem }) : null,
-    );
-  };
-  const main = state.workflows.filter((w) => !calledByOthers.has(w.file));
-  const blocks = state.workflows.filter((w) => calledByOthers.has(w.file));
-  return section(
-    "Workflows",
+  const entry = workflowEntry(r.workflow);
+  return h(
+    "li",
+    {},
     h(
-      "div",
-      {},
-      h("div", { class: "wf-grid" }, main.map(card)),
-      blocks.length ? disclose("home:blocks", "Used inside other workflows · " + blocks.length, h("div", { class: "wf-grid" }, blocks.map(card)), { cls: "blocks" }) : null,
+      "a",
+      { class: "row-link", href: "#/run/" + r.id },
+      workflowIcon(entry, "sm"),
+      h("span", { class: "row-title" }, h("span", { class: "row-name", text: summaryName(r) }), summaryWorkflow(r) ? h("span", { class: "run-wf", text: summaryWorkflow(r) }) : null),
+      r.status === "finished" ? null : chip(r.status),
+      h("span", { class: "row-meta" }, time(r.finished ?? r.updated)),
     ),
   );
+}
+
+// The search box survives live refreshes, so typing is never interrupted.
+const wfSearch = h("input", { type: "search", class: "wf-search", placeholder: "Search workflows", "aria-label": "Search workflows", autocomplete: "off", spellcheck: "false" });
+wfSearch.addEventListener("input", () => renderHome());
+
+function workflowsPage() {
+  const head = h(
+    "div",
+    { class: "home-head wf-head" },
+    h("h1", { text: "Workflows" }),
+    disclose("wf:customize", "Customize icons and categories", customizeGuide(null), { cls: "customize" }),
+  );
+  if (state.workflows === null)
+    return [head, state.workflowsError ? h("p", { class: "hint", text: "The workflow definitions could not be read." }) : h("div", { class: "wf-grid" }, h("div", { class: "sk sk-card" }), h("div", { class: "sk sk-card" }))];
+  if (!state.workflows.length)
+    return [pageHead("Workflows"), h("div", { class: "empty" }, h("p", {}, "Add Markdown workflows under ", h("code", { text: ".overmaind/workflows" }), " or run ", h("code", { text: "overmaind new NAME" }), "."))];
+  const r = parseRoute();
+  const view = browseWorkflows(state.workflows, { category: r.category ?? null, query: wfSearch.value });
+  const callers = new Map();
+  for (const w of state.workflows) for (const c of w.calls) callers.set(c, [...(callers.get(c) ?? []), w]);
+  const card = (w) => {
+    const runs = runsOf(w.file);
+    const live = runs.filter(isLive).length;
+    const last = runs.reduce((a, x) => (!a || x.updated > a ? x.updated : a), null);
+    const usedBy = callers.get(w.file) ?? [];
+    const cats = categoriesOf(w);
+    return h(
+      "a",
+      { class: "wf-card" + (w.problem ? " invalid" : "") + (isInternal(w) ? " internal" : ""), href: workflowHref(w.file) },
+      workflowIcon(w),
+      h(
+        "span",
+        { class: "wf-text" },
+        h("span", { class: "wf-top" }, h("b", { text: w.title ?? w.name ?? w.file }), w.problem ? chip("blocked", "Invalid") : null),
+        w.summary && !w.problem ? h("span", { class: "wf-sum", text: w.summary }) : null,
+        w.problem ? h("span", { class: "wf-problem", text: w.problem }) : null,
+        cats.length ? h("span", { class: "wf-cats" }, cats.map((c) => h("span", { class: "cat-tag", text: c }))) : null,
+        h(
+          "span",
+          { class: "wf-meta" },
+          plural(w.steps, "step"),
+          live ? h("b", { class: "wf-live", text: " · " + plural(live, "open run") }) : null,
+          usedBy.length ? " · used by " + compactNames(usedBy.map((u) => u.title ?? u.name ?? u.file)) : null,
+          last ? [" · ", time(last, "last run ")] : null,
+        ),
+      ),
+    );
+  };
+  // Categories are links, so a filtered list can be shared and reloaded.
+  const chips = view.categories.length
+    ? h(
+        "nav",
+        { class: "cat-bar", "aria-label": "Categories" },
+        h("a", { class: "cat-chip", href: "#/workflows", "aria-current": view.active === null ? "page" : undefined }, h("span", { text: "All" }), h("span", { class: "n", text: String(view.total) })),
+        view.categories.map((c) => h("a", { class: "cat-chip", href: categoryHref(c.name), "aria-current": view.active === c.name ? "page" : undefined }, h("span", { text: c.name }), h("span", { class: "n", text: String(c.count) }))),
+        view.other ? h("a", { class: "cat-chip other", href: categoryHref(OTHER), "aria-current": view.active === OTHER ? "page" : undefined }, h("span", { text: "No category" }), h("span", { class: "n", text: String(view.other) })) : null,
+      )
+    : null;
+  const tools = view.total > 4 || chips ? h("div", { class: "wf-tools" }, chips, view.total > 4 ? wfSearch : null) : null;
+  const results = view.items.length
+    ? [h("div", { class: "wf-grid" }, view.items.map(card))]
+    : [h("p", { class: "hint", text: wfSearch.value.trim() ? "No workflow matches “" + wfSearch.value.trim() + "”." : "No workflows in this category." })];
+  return [
+    head,
+    tools,
+    ...results,
+    // Helpers an author marked internal: still browsable, set apart, with their callers.
+    view.internal.length
+      ? disclose(
+          "wf:internal",
+          "Internal workflows · " + view.internal.length,
+          [h("p", { class: "hint", text: "Their authors marked them internal: other workflows run them as a part. Open one to see what calls it." }), h("div", { class: "wf-grid" }, view.internal.map(card))],
+          { cls: "internal-list" },
+        )
+      : null,
+  ];
+}
+
+/**
+ * Where an author sets a workflow's icon, color and categories. The viewer is
+ * read-only, so this names the file and the exact lines to write.
+ */
+function customizeGuide(def) {
+  const icon_ = def?.icon ?? "cube";
+  const color = def?.iconColor ?? "teal";
+  const cats = categoriesOf(def);
+  const lines = ["icon: " + icon_, "iconColor: " + color, "categories: [" + (cats.length ? cats.join(", ") : "Art, Props") + "]"];
+  return [
+    h(
+      "p",
+      {},
+      "Add these lines to the opening ",
+      h("code", { text: "```flow" }),
+      " block of ",
+      def ? h("code", { text: def.file }) : "the workflow's Markdown file",
+      ". The viewer updates when the file is saved.",
+    ),
+    copyable(lines.join("\n")),
+    h("p", { class: "hint" }, "A workflow can be in several categories. Add ", h("code", { text: "internal: true" }), " only to a helper that other workflows run as a part; it moves to Internal workflows."),
+    h("p", { class: "label", text: "Icons" }),
+    h("ul", { class: "icon-gallery" }, Object.keys(WORKFLOW_ICONS).map((name) => h("li", {}, workflowIcon({ icon: name, iconColor: def?.iconColor }, "sm"), h("code", { text: name })))),
+    h("p", { class: "label", text: "Colors" }),
+    h("ul", { class: "icon-gallery colors" }, WORKFLOW_COLORS.map((c) => h("li", {}, workflowIcon({ icon: def?.icon ?? "workflow", iconColor: c }, "sm"), h("code", { text: c })))),
+  ];
+}
+
+/** The nav names where things stand: what needs a person, and how much there is. */
+function syncNav() {
+  const nav = $("#topnav");
+  if (!nav) return;
+  const here = destination();
+  const attention = state.runs ? attentionItems().length : 0;
+  const live = (state.runs ?? []).filter(isLive).length;
+  for (const a of nav.querySelectorAll("a[data-nav]")) {
+    const key = a.dataset.nav;
+    if (key === here) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+    const badge = a.querySelector(".nav-count");
+    const n = key === "runs" ? attention || live : 0;
+    badge.textContent = n ? String(n) : "";
+    badge.className = "nav-count" + (key === "runs" && attention ? " hot" : "");
+    a.setAttribute("aria-label", key === "runs" ? "Runs" + (attention ? ", " + attention + " need you" : live ? ", " + live + " open" : "") : "Workflows");
+  }
 }
 
 // ---------- workflow page ----------
@@ -796,7 +967,7 @@ function renderWorkflow(file) {
   const detail = $("#detail");
   if (state.definitionError === "missing") {
     mounted = null;
-    detail.replaceChildren(notice("Workflow not found", ["No discoverable workflow in this project has the path ", h("code", { text: file }), "."], h("a", { class: "btn", href: "#/", text: "Go home" })));
+    detail.replaceChildren(notice("Workflow not found", ["No discoverable workflow in this project has the path ", h("code", { text: file }), "."], h("a", { class: "btn", href: "#/workflows", text: "All workflows" })));
     document.title = "Workflow not found · overmAInd";
     return;
   }
@@ -825,16 +996,18 @@ function renderWorkflow(file) {
   const firstPara = def.description.find((b) => b.t === "p");
   const live = runsOf(def.file).filter(isLive);
   mounted.head.replaceChildren(...[
-    h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/", text: "Home" }), h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("span", { text: "Workflow" })),
     h(
       "div",
       { class: "title-row" },
+      workflowIcon(def, "head"),
       h("h1", { text: def.title }),
       def.problems.length ? chip("blocked", "Invalid") : null,
       live.length ? h("a", { class: "quiet-link", href: "#/run/" + live[0].id, text: plural(live.length, "open run") }) : null,
-      h("button", { type: "button", class: "icon-button head-more", "aria-label": "Workflow details and how to start", title: "Details", onclick: () => selectOverview() }, icon("info")),
+      isInternal(def) ? h("span", { class: "chip idle", text: "Internal", title: "Its author marked it as a part other workflows run" }) : null,
+      h("button", { type: "button", class: "icon-button head-more", "aria-label": "Workflow details", title: "Details", onclick: () => selectOverview() }, icon("info")),
     ),
     firstPara ? h("p", { class: "lede" }, inlineNodes(firstPara.c)) : null,
+    categoriesOf(def).length ? h("p", { class: "head-cats", "aria-label": "Categories" }, categoriesOf(def).map((c) => h("a", { href: categoryHref(c), title: "Browse " + c }, h("span", { class: "cat-tag", text: c })))) : null,
     ...def.problems.map((p) => h("p", { class: "banner blocked" }, h("b", { text: "Validation · " }), p)),
   ].filter(Boolean));
   renderSide();
@@ -845,36 +1018,61 @@ function workflowLink(file, label) {
   return h("a", { class: "pill-link", href: workflowHref(file), onclick: (e) => e.stopPropagation() }, icon("call"), h("span", { text: label ?? calledTitle(file) }));
 }
 
-function startCommand(def, start) {
-  const input = start.inputs.length ? " --input '{" + start.inputs.map((i) => '"' + i.name + '":…').join(",") + "}'" : "";
-  return "overmaind start " + (def.name ?? def.file) + (start.name ? " --start " + start.name : "") + input;
+
+const startId = (start) => (start.name === null ? "@start" : "@start:" + start.name);
+const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+const sameWords = (a, b) => a.toLowerCase().replace(/\W+/g, " ").trim() === b.toLowerCase().replace(/\W+/g, " ").trim();
+
+/** What a person reads first about a start: the author's description, or where it begins. */
+function startTitle(wf, start) {
+  if (start.description) return start.description;
+  if (start.name) return capital(start.name.replace(/[-_]+/g, " "));
+  return "Starts at " + stepTitle(wf, start.at);
 }
 
-function startCard(def, start, open) {
-  const key = "start:" + def.file + ":" + start.name;
-  const selected = state.selected === (start.name === null ? "@start" : "@start:" + start.name);
-  return h(
-    "article",
-    { class: "start-card" + (selected ? " selected" : "") },
-    h(
-      "button",
-      { type: "button", class: "start-head", onclick: () => select(start.name === null ? "@start" : "@start:" + start.name), "aria-description": "Locate this entry point on the diagram" },
-      h("span", { class: "start-icon", "aria-hidden": "true" }, icon("start")),
-      h("span", { class: "start-text" }, h("b", { text: start.description ?? (start.name ? start.name : "Start") }), h("span", { class: "hint", text: "Begins at " + stepTitle(def, start.at) })),
+/** The opening sentence of an input's description: what to supply, in words. */
+function firstSentence(text) {
+  const t = text.trim();
+  return (/^[\s\S]*?[.!?](?=\s|$)/.exec(t)?.[0] ?? t).trim();
+}
+
+/**
+ * What a start asks of a person and what it sets going. The diagram already
+ * shows where it leads, so the panel never restates the route: the first
+ * step's own summary, what to supply, and the command behind a disclosure.
+ */
+function startBody(wf, start) {
+  const first = wf.steps.find((x) => x.id === start.at);
+  return [
+    first?.summary ? [h("h3", { class: "label", text: "What happens" }), h("p", { class: "start-what" }, ...plainCode(first.summary))] : null,
+    h("h3", { class: "label", text: "You supply" }),
+    start.inputs.length
+      ? h("ul", { class: "start-supply" }, start.inputs.map((i) => h("li", {}, i.description ? plainCode(firstSentence(i.description)) : h("code", { text: i.name }))))
+      : h("p", { class: "start-supply none", text: "Nothing. It can start as it is." }),
+    disclose(
+      "start:" + wf.file + ":" + start.name,
+      "Start from the command line",
+      [
+        start.inputs.length ? h("dl", { class: "inputs" }, start.inputs.map((i) => [h("dt", {}, h("code", { text: i.name })), h("dd", {}, ...plainCode(i.description ?? "No description."))])) : null,
+        // Any discoverable workflow starts this way, by its discovery name or
+        // its project-relative path, whether or not other workflows call it.
+        copyable(startCommand(workflowEntry(wf.file)?.name ?? wf.file, start)),
+      ],
+      { cls: "start-cli tech" },
     ),
-    start.inputs.length ? h("div", { class: "needs" }, h("span", { class: "hint", text: "Needs" }), start.inputs.map((i) => h("code", { class: "tag", text: i.name }))) : h("div", { class: "needs" }, h("span", { class: "hint", text: "Needs no input" })),
-    start.inputs.some((i) => i.description) || def.name
-      ? disclose(
-          key,
-          "Inputs and command",
-          [
-            start.inputs.length ? h("dl", { class: "inputs" }, start.inputs.map((i) => [h("dt", {}, h("code", { text: i.name })), h("dd", {}, ...plainCode(i.description ?? ""))])) : null,
-            def.name ? copyable(startCommand(def, start)) : h("p", { class: "hint", text: "Started by the workflows that call it." }),
-          ],
-          { open },
-        )
-      : null,
-  );
+  ];
+}
+
+/** Whether, and by whom, the run on screen began at this start. */
+function startUse(run, start) {
+  const began = run.visits[0]?.started;
+  // The same rule the diagram uses to mark the start a run took.
+  if (startId(start) !== (run.start ? "@start:" + run.start : "@start"))
+    return h("p", { class: "start-use other", text: "This run used another start." });
+  const caller = callerOf(run);
+  if (caller)
+    return h("p", { class: "start-use" }, icon("call", "call-mark"), h("span", {}, "Started here by ", h("a", { href: caller.href, text: caller.step?.title ?? runName(caller.parent) }), began ? [" ", time(began)] : null, "."));
+  return h("p", { class: "start-use" }, h("span", {}, "This run started here", began ? [" ", time(began)] : null, "."));
 }
 
 function copyable(text) {
@@ -890,12 +1088,16 @@ function copyable(text) {
   return h("div", { class: "command" }, h("pre", {}, h("code", { text })), btn);
 }
 
+/**
+ * The inspector with nothing selected on a workflow page. The diagram is the
+ * source of choices, so this says what the map cannot: how the workflow has
+ * been used, the author's notes, who calls it, and its machine facts.
+ */
 function workflowOverview(def) {
   const runs = runsOf(def.file);
   const rest = def.description.filter((b, i) => !(b.t === "p" && def.description.findIndex((x) => x.t === "p") === i));
-  return [
-    h("h2", { class: "label", text: def.starts.length > 1 ? plural(def.starts.length, "way") + " to start" : "How it starts" }),
-    h("div", { class: "starts" }, def.starts.map((st) => startCard(def, st, false))),
+  const shown = state.wfRunsAll ? runs : runs.slice(0, 6);
+  const parts = [
     runs.length
       ? [
           h("h2", { class: "label", text: "Runs" }),
@@ -903,7 +1105,7 @@ function workflowOverview(def) {
             "ul",
             { class: "rows" },
             // Every run here shares this workflow, so a named run shows only its name.
-            runs.slice(0, 6).map((r) =>
+            shown.map((r) =>
               h(
                 "li",
                 {},
@@ -917,16 +1119,31 @@ function workflowOverview(def) {
               ),
             ),
           ),
+          runs.length > shown.length ? h("button", { type: "button", class: "link-button more-rows", text: "Show all " + runs.length, onclick: () => ((state.wfRunsAll = true), renderSide()) }) : null,
         ]
       : null,
-    rest.length ? disclose("about:" + def.file, "About this workflow", prose(rest)) : null,
-    def.outputs.length || def.callers.length
-      ? disclose("uses:" + def.file, def.callers.length ? "Returns and callers" : "Returns", [
-          def.outputs.length ? [h("h3", { class: "label", text: "Returns" }), h("div", { class: "tags" }, def.outputs.map((o) => h("code", { class: "tag", text: o })))] : null,
-          def.callers.length ? [h("h3", { class: "label", text: "Used by" }), h("div", { class: "links" }, def.callers.map((c) => workflowLink(c.file, (c.title ?? c.file) + " → " + c.stepTitle)))] : null,
-        ])
-      : null,
-    disclose("file:" + def.file, "File", [h("p", { class: "mono", text: def.file }), def.revision ? h("p", { class: "mono faint", text: "revision " + def.revision.slice(0, 12) }) : null], { cls: "tech" }),
+    rest.length ? [h("h2", { class: "label", text: "About" }), prose(rest)] : null,
+    def.callers.length ? [h("h2", { class: "label", text: "Used by" }), h("div", { class: "links" }, def.callers.map((c) => workflowLink(c.file, (c.title ?? c.file) + " · " + c.stepTitle)))] : null,
+  ].filter(Boolean);
+  return [
+    ...parts,
+    // With nothing else to say, point at the map instead of leaving a void.
+    parts.length ? null : h("p", { class: "hint map-hint", text: "Select a start or a step on the map to see what it needs and what it does." }),
+    disclose("customize:" + def.file, "Icon, color and categories", customizeGuide(def), { cls: "customize-one" }),
+    disclose(
+      "file:" + def.file,
+      "Technical details",
+      h(
+        "dl",
+        { class: "facts" },
+        def.name ? [h("dt", { text: "Command name" }), h("dd", { class: "mono", text: def.name })] : null,
+        h("dt", { text: "File" }),
+        h("dd", { class: "mono", text: def.file }),
+        def.revision ? [h("dt", { text: "Revision" }), h("dd", { class: "mono", text: def.revision.slice(0, 12) })] : null,
+        def.outputs.length ? [h("dt", { text: "Returns" }), h("dd", {}, h("div", { class: "tags" }, def.outputs.map((o) => h("code", { class: "tag", text: o }))))] : null,
+      ),
+      { cls: "tech" },
+    ),
   ];
 }
 
@@ -938,8 +1155,9 @@ function renderRunHead(run, wf) {
   const restoreInfoFocus = sameRun && previousInfo.contains(document.activeElement);
   const path = chain(run);
   const status = statusOf(run);
-  const crumbs = h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/", text: "Home" }));
-  path.slice(0, -1).forEach((r) => crumbs.append(h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("a", { href: "#/run/" + r.id, text: runName(r) })));
+  // A called run names the runs above it; the nav already says this is Runs.
+  const crumbs = path.length > 1 ? h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }) : null;
+  path.slice(0, -1).forEach((r, i) => crumbs.append(...(i ? [h("span", { class: "sep", "aria-hidden": "true", text: "/" })] : []), h("a", { href: "#/run/" + r.id, text: runName(r) })));
   const start = run.start ? wf?.starts.find((x) => x.name === run.start) : null;
   // A called run keeps its caller in front: what the calling step is for, and
   // where it sits. The reusable workflow's own name comes second.
@@ -973,7 +1191,7 @@ function renderRunHead(run, wf) {
         "span",
         { class: "head-name" },
         h("h1", { text: runName(run) }),
-        !caller && runWorkflowNote(run) ? h("a", { class: "run-wf head-wf", href: workflowHref(run.workflow), title: "Open the definition of " + runWorkflowNote(run) }, icon("doc"), h("span", { text: runWorkflowNote(run) })) : null,
+        !caller && runWorkflowNote(run) ? h("a", { class: "run-wf head-wf", href: workflowHref(run.workflow), title: "Open the definition of " + runWorkflowNote(run) }, workflowIcon(wf, "xs"), h("span", { text: runWorkflowNote(run) })) : null,
       ),
       // Open work is described by the Now card; the header names only ends and problems.
       status === "active" || status === "waiting" ? null : chip(status),
@@ -988,7 +1206,7 @@ function renderRunHead(run, wf) {
           "span",
           { class: "head-meta" },
           runInfo(run, wf, start, status, sameRun && previousInfo.open),
-          caller || runWorkflowNote(run) ? null : h("a", { href: workflowHref(run.workflow), class: "quiet-link", title: "Open the definition of " + (wf?.title ?? run.workflow) }, icon("doc"), h("span", { class: "label-text", text: "Definition" })),
+          caller || runWorkflowNote(run) ? null : h("a", { href: workflowHref(run.workflow), class: "quiet-link", title: "Open the definition of " + (wf?.title ?? run.workflow) }, workflowIcon(wf, "xs"), h("span", { class: "label-text", text: "Definition" })),
         ),
       ),
     ),
@@ -1228,6 +1446,7 @@ function selectOverview() {
 }
 
 function select(id) {
+  state.pinnedEdge = null;
   const was = state.selected;
   state.selected = id;
   renderSide(was === id ? null : "forward");
@@ -1236,6 +1455,7 @@ function select(id) {
 }
 
 function clearSelection() {
+  state.pinnedEdge = null;
   if (mounted) mounted.overview = false;
   const was = state.selected;
   state.selected = null;
@@ -1270,6 +1490,20 @@ function routesOf(wf, id) {
   });
 }
 
+/** Hovering or focusing a row in the inspector lights the route it names. */
+const routeHover = (edgeId) => ({
+  "data-edge": edgeId,
+  onmouseenter: () => emphasize(edgeId),
+  onmouseleave: () => emphasize(null),
+  onfocusin: () => emphasize(edgeId),
+  onfocusout: () => emphasize(null),
+});
+
+/**
+ * A selected step, purpose first: what it does and what it runs, where each
+ * outcome goes and what it means, then what this run did there. Instructions,
+ * arrivals and machine facts stay one click away.
+ */
 function stepPanel(wf, id, run) {
   const step = wf.steps.find((x) => x.id === id);
   if (!step) return null;
@@ -1282,40 +1516,50 @@ function stepPanel(wf, id, run) {
   const latest = run ? liveVisits(run).filter((v) => v.step === id).at(-1) : null;
   const thumbV = run ? [...liveVisits(run)].reverse().find((v) => v.step === id && v.thumbnail?.url) : null;
   const instructions = full?.instructions?.length ? prose(full.instructions) : null;
-  const fallback =
-    step.kind === "check"
-      ? "The CLI runs a project command here and follows the outcome it reports. Read the command in the Markdown or with overmaind show."
-      : step.kind === "call"
-        ? "The called workflow runs as its own run. Its outputs become this step's result."
-        : step.kind === "fork"
-          ? "Each branch runs its workflow as its own run. Their outputs are joined by branch name."
-          : null;
   const target = thumbV ? (thumbV.thumbnail.from && typeof thumbV.thumbnail.from.run === "string" ? thumbV.thumbnail.from : { run: run.id, n: thumbV.n }) : null;
   return [
     h("div", { class: "panel-head" }, h("p", { class: "kind k-" + step.kind }, icon(step.kind), h("span", { text: kindLabel(step) })), h("h2", { text: step.title })),
     thumbV ? h("a", { class: "panel-preview", href: visitHref(target.run, target.n), "aria-label": "Open " + (thumbV.thumbnail.label || "attachment") }, thumbImg(thumbV.thumbnail.url), h("span", { class: "pp-cap", text: thumbV.thumbnail.label || "Latest result" })) : null,
     latest ? h("a", { class: "btn primary wide", href: visitHref(run.id, latest.n) }, h("span", { text: seen.filter((v) => !v.superseded).length > 1 ? "Open latest attempt" : latest.ended ? "Open this step's result" : "Open the current attempt" }), icon("next")) : null,
-    step.summary ? h("p", { class: "panel-sum" }, ...plainCode(step.summary)) : fallback ? h("p", { class: "panel-sum hint", text: fallback }) : null,
+    step.summary
+      ? h("p", { class: "panel-sum" }, ...plainCode(step.summary))
+      : step.kind === "check"
+        ? h("p", { class: "panel-sum hint", text: "A project command runs here and its outcome picks the route. Read the command in the Markdown or with overmaind show." })
+        : null,
+    // What a call or fork runs is its purpose; it leads, right under the summary.
+    calls.length
+      ? h(
+          "div",
+          { class: "step-runs" },
+          h("span", { class: "label", text: step.kind === "fork" ? "Runs in parallel" : step.each ? "Runs, once per item" : "Runs" }),
+          h("div", { class: "links" }, calls.map((c) => workflowLink(c.call, (c.name ? c.name + " · " : "") + calledTitle(c.call) + (step.start ? " · " + calledStartTitle(c.call, step.start) : "")))),
+        )
+      : null,
     h("h3", { class: "label", text: routes.length > 1 ? "Outcomes" : "Then" }),
     h(
       "ul",
       { class: "route-list" },
-      routes.map((r) =>
-        h(
+      routes.map((r) => {
+        // In a run, say which routes it took; an untaken one stays readable.
+        const taken = run ? liveVisits(run).filter((v) => v.step === id && v.ended && (v.next ?? END) === r.to && (!r.outcomes.length || r.outcomes.includes(v.outcome))).length : 0;
+        const dest = r.to === END ? h("span", { class: "dest end", text: "End" }) : h("button", { type: "button", class: "dest link-button", text: stepTitle(wf, r.to), onclick: () => select(r.to) });
+        return h(
           "li",
-          {},
+          // A row without a step to open still takes focus, so the keyboard can light its route.
+          { class: [run ? (taken ? "taken" : "untaken") : "", r.loop ? "role-back" : r.to === END ? "role-end" : "role-fwd"].join(" "), tabindex: r.to === END || (r.loop && r.to === id) ? "0" : undefined, ...routeHover(id + "→" + r.to) },
           h(
             "div",
             { class: "route-row" },
             r.outcomes.length ? h("span", { class: "outcome", text: r.outcomes.join(", ") }) : null,
             h("span", { class: "arrow", "aria-hidden": "true" }, icon(r.loop ? "loop" : "arrow")),
-            r.to === END ? h("span", { class: "dest end", text: "End" }) : h("button", { type: "button", class: "dest link-button", text: stepTitle(wf, r.to), onclick: () => select(r.to) }),
+            r.loop ? h("span", { class: "dest-pre", text: r.to === id ? "repeats this step" : "back to" }) : null,
+            r.loop && r.to === id ? null : dest,
+            run && taken ? h("span", { class: "route-taken", text: taken > 1 ? "taken " + taken + "×" : "taken" }) : null,
           ),
           r.note ? h("p", { class: "note" }, ...plainCode(r.note)) : null,
-        ),
-      ),
+        );
+      }),
     ),
-    calls.length ? [h("h3", { class: "label", text: step.kind === "fork" ? "Branches" : "Runs" }), h("div", { class: "links" }, calls.map((c) => workflowLink(c.call, (c.name ? c.name + " · " : "") + calledTitle(c.call) + (step.start ? " · " + step.start : ""))))] : null,
     run && seen.length > 0
       ? [h("h3", { class: "label", text: seen.length > 1 ? plural(seen.length, "attempt") : "Attempt" }), historyRows({ ...run, visits: seen }, wf, 0)]
       : run
@@ -1330,9 +1574,13 @@ function stepPanel(wf, id, run) {
             "div",
             { class: "links" },
             from.map((e) =>
-              isStart(e.from)
-                ? h("span", { class: "pill-link static", text: "Start" + (e.from.includes(":") ? " · " + e.from.split(":")[1] : "") })
-                : h("button", { type: "button", class: "pill-link", text: stepTitle(wf, e.from) + (e.outcomes.length ? " · " + e.outcomes.join(", ") : ""), onclick: () => select(e.from) }),
+              h("button", {
+                type: "button",
+                class: "pill-link",
+                text: isStart(e.from) ? startLabel(wf, e.from) : stepTitle(wf, e.from) + (e.outcomes.length ? " · " + e.outcomes.join(", ") : ""),
+                onclick: () => select(e.from),
+                ...routeHover(e.id),
+              }),
             ),
           ),
         )
@@ -1358,12 +1606,15 @@ function stepPanel(wf, id, run) {
   ];
 }
 
-function startPanel(wf, id) {
-  const name = id.includes(":") ? id.split(":")[1] : null;
+function startPanel(wf, id, run) {
+  const name = id.includes(":") ? id.slice(id.indexOf(":") + 1) : null;
   const start = wf.starts.find((x) => x.name === name);
   if (!start) return null;
-  const def = mounted.kind === "workflow" ? state.definition : { ...wf, name: null };
-  return [h("div", { class: "panel-head" }, h("p", { class: "kind k-start" }, icon("start"), h("span", { text: "Start" })), h("h2", { text: start.description ?? start.name ?? "Start" })), startCard(def, start, true)];
+  return [
+    h("div", { class: "panel-head" }, h("p", { class: "kind k-start" }, icon("start"), h("span", { text: "Start" })), h("h2", { text: startTitle(wf, start) })),
+    run ? startUse(run, start) : null,
+    startBody(wf, start),
+  ];
 }
 
 function sideContent() {
@@ -1372,7 +1623,7 @@ function sideContent() {
   const { wf, run } = subj;
   if (!wf) return [h("p", { class: "hint", text: "This run's workflow definition is unavailable." })];
   if (state.selected) {
-    const body = isStart(state.selected) ? startPanel(wf, state.selected) : state.selected === END ? null : stepPanel(wf, state.selected, run);
+    const body = isStart(state.selected) ? startPanel(wf, state.selected, run) : state.selected === END ? null : stepPanel(wf, state.selected, run);
     if (body) return [h("button", { type: "button", class: "back-link", onclick: clearSelection }, icon("back"), h("span", { text: run ? "History" : "Overview" })), ...body.flat(Infinity).filter(Boolean)];
   }
   if (run) return historyBlock(run, wf, { compact: true }).flat().filter(Boolean);
@@ -1403,6 +1654,7 @@ function renderSide(dir = null) {
   if (!dir) mounted.side.scrollTop = top;
   else mounted.side.scrollTop = 0;
   if (row) mounted.side.querySelector('[data-visit="' + row + '"]')?.focus({ preventScroll: true });
+  if (state.pinnedEdge) emphasize(hovered);
 }
 
 // Bottom sheet on narrow screens. Closed, it is inert: nothing inside can
@@ -1558,7 +1810,7 @@ function drawDiagram() {
     s(
       "defs",
       {},
-      ["base", "hot", "taken", "latest"].map((k) =>
+      ["base", "back", "hot", "hot-back", "taken", "latest", "lit-fwd", "lit-back", "lit-end"].map((k) =>
         s(
           "marker",
           { id: "arrow-" + k, viewBox: "0 0 10 10", refX: 8.5, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse", markerUnits: "userSpaceOnUse" },
@@ -1570,30 +1822,43 @@ function drawDiagram() {
 
   const routeLayer = s("g", { class: "routes" });
   const labelLayer = s("g", { class: "labels" });
-  // A label that repeats on many routes says nothing about any one of them:
-  // name it once, and again only on the routes in focus.
-  const byText = new Map();
-  for (const e of L.edges) if (e.label) byText.set(e.label.text, [...(byText.get(e.label.text) ?? []), e]);
-  const quiet = new Set();
-  for (const list of byText.values()) if (list.length > 2) list.sort((a, b) => a.label.y - b.label.y).slice(1).forEach((e) => quiet.add(e));
+  // A label repeated on many routes says little about any one of them; the
+  // routes this run took and the routes in focus keep theirs.
+  const labelled = visibleLabels(L.edges, {
+    taken: (e) => facts.edgeCounts.get(e.id) ?? 0,
+    focus: (e) => (sel && (e.from === sel || e.to === sel)) || facts.latest === e.id,
+  });
   for (const e of L.edges) {
     const count = facts.edgeCounts.get(e.id) ?? 0;
     const latest = facts.latest === e.id;
     const hot = sel && (e.from === sel || e.to === sel);
-    const cls = ["route", "r-" + e.cls, e.loop ? "loop" : "", count ? "taken" : "", latest ? "latest" : "", hot ? "hot" : ""].join(" ");
-    const marker = latest ? "latest" : hot ? "hot" : count ? "taken" : "base";
-    const g = s("g", { class: cls });
-    g.append(s("path", { d: pathOf(e.points, 9), "marker-end": "url(#arrow-" + marker + ")" }));
+    // What a route means comes from the graph and the run, never from the
+    // words an author chose for an outcome: it moves on, it goes back, or it ends.
+    const role = routeRole(e);
+    const cls = ["route", "r-" + e.cls, "role-" + role, e.loop ? "loop" : "", count ? "taken" : "", latest ? "latest" : "", hot ? "hot" : ""].join(" ");
+    const marker = latest ? "latest" : hot ? (role === "back" ? "hot-back" : "hot") : count ? "taken" : role === "back" ? "back" : "base";
+    // Pointing at a route, or its label, lights it with both ends and says
+    // what it means; clicking selects the step it leaves, whose inspector
+    // lists the same routes for keyboard and touch.
+    const pointer = {
+      "data-edge": e.id,
+      onpointerenter: (ev) => ev.pointerType === "mouse" && emphasize(e.id, ev),
+      onpointermove: (ev) => ev.pointerType === "mouse" && placeTip(ev),
+      onpointerleave: () => emphasize(null),
+      onclick: () => {
+        select(e.from);
+        state.pinnedEdge = e.id;
+        emphasize(null);
+      },
+    };
+    const g = s("g", { class: cls, ...pointer });
+    g.append(s("path", { class: "hit", d: pathOf(e.points, 9) }));
+    g.append(s("path", { class: "line", d: pathOf(e.points, 9), "marker-end": "url(#arrow-" + marker + ")" }));
     if (latest) g.append(s("path", { class: "flow", d: pathOf(e.points, 9) }));
     if (e.dot) g.append(s("circle", { class: "joint", cx: e.dot.x, cy: e.dot.y, r: 2.4 }));
-    const fromTitle = isStart(e.from) ? "Start" : stepTitle(wf, e.from);
     const taken = facts.edgeOutcomes.get(e.id);
-    g.append(s("title", { text: fromTitle + " → " + stepTitle(wf, e.to) + (e.outcomes.length ? " when " + e.outcomes.join(" or ") : "") + (count ? " · taken " + plural(count, "time") + (taken?.size ? " (" + [...taken].map(([o, n]) => o + (n > 1 ? " ×" + n : "")).join(", ") + ")" : "") : "") }));
     routeLayer.append(g);
-    if (e.label && (!quiet.has(e) || hot || latest)) {
-      const text = routeText(e, count, taken);
-      labelLayer.append(s("text", { class: "route-label " + cls, x: e.label.x, y: e.label.y, "text-anchor": e.label.anchor, text }));
-    }
+    if (labelled.has(e)) labelLayer.append(s("text", { class: "route-label " + cls, x: e.label.x, y: e.label.y, "text-anchor": e.label.anchor, ...pointer }, routeText(e, count, taken)));
   }
 
   const nodeLayer = s("g", { class: "nodes" });
@@ -1606,7 +1871,7 @@ function drawDiagram() {
       const notTaken = run && !reached;
       if (n.name === null) {
         nodeLayer.append(
-          s("g", { class: "start implicit" + (dim ? " dim" : ""), transform: "translate(" + n.x + "," + n.y + ")" }, s("circle", { cx: n.w / 2, cy: n.h / 2, r: 5 }), s("text", { class: "start-text", x: n.w + 7, y: n.h / 2 + 4, text: "Start" })),
+          s("g", { class: "start implicit" + (dim ? " dim" : ""), "data-node": n.id, transform: "translate(" + n.x + "," + n.y + ")" }, s("circle", { cx: n.w / 2, cy: n.h / 2, r: 5 }), s("text", { class: "start-text", x: n.w + 7, y: n.h / 2 + 4, text: "Start" })),
         );
         continue;
       }
@@ -1617,12 +1882,13 @@ function drawDiagram() {
         role: "button",
         "data-node": n.id,
         "aria-label": n.title.join(" "),
-        "aria-description": "Start " + n.name + (reached ? ", used by this run" : ""),
+        "aria-description": "Start" + (reached ? ", used by this run" : notTaken ? ", not used by this run" : ""),
         onclick: () => select(n.id),
         onkeydown: (ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), select(n.id)),
       });
       g.style.setProperty("--d", delay + "ms");
       g.append(
+        s("rect", { class: "halo", x: -5, y: -5, width: n.w + 10, height: n.h + 10, rx: (n.h / 2 > 16 ? 14 : n.h / 2) + 5 }),
         s("rect", { class: "box", width: n.w, height: n.h, rx: n.h / 2 > 16 ? 14 : n.h / 2 }),
         s("svg", { x: 12, y: n.h / 2 - 7, width: 14, height: 14, viewBox: "0 0 24 24", class: "kind-icon" }, s("path", { d: "M8 5.5v13l10.5-6.5z" })),
         ...textLines(n.title, 32, n.h / 2 + 5 - ((n.title.length - 1) * 17) / 2, 17, "start-title"),
@@ -1635,7 +1901,7 @@ function drawDiagram() {
       nodeLayer.append(
         s(
           "g",
-          { class: "end" + (reached ? " reached" : "") + (dim ? " dim" : ""), transform: "translate(" + n.x + "," + n.y + ")" },
+          { class: "end" + (reached ? " reached" : "") + (dim ? " dim" : ""), "data-node": END, transform: "translate(" + n.x + "," + n.y + ")" },
           s("rect", { width: n.w, height: n.h, rx: n.h / 2 }),
           s("text", { x: n.w / 2, y: n.h / 2 + 4, "text-anchor": "middle", text: reached ? "Finished" : "End" }),
         ),
@@ -1665,15 +1931,16 @@ function drawDiagram() {
     g.append(
       s("rect", { class: "halo", x: -5, y: -5, width: n.w + 10, height: n.h + 10, rx: 16 }),
       s("rect", { class: "box", width: n.w, height: n.h, rx: 12 }),
-      s("svg", { x: 14, y: (n.h - (n.title.length * 19 + (n.status ? n.status.length * 17 + 1 : 0))) / 2 + 1, width: 16, height: 16, viewBox: "0 0 24 24", class: "kind-icon" }, s("path", { d: iconPath(step.kind) })),
+      n.tight ? null : s("svg", { x: 14, y: (n.h - (n.title.length * 19 + (n.status ? n.status.length * 17 + 1 : 0))) / 2 + 1, width: 16, height: 16, viewBox: "0 0 24 24", class: "kind-icon" }, s("path", { d: iconPath(step.kind) })),
     );
     // A confirmed external job: a light travels the card's edge.
     if (isCurrent && current.get(step.id)?.key === "processing") g.append(s("rect", { class: "orbit", width: n.w, height: n.h, rx: 12, pathLength: 100 }));
     // Text block centred in the card: title lines, then the status line.
     const block = n.title.length * 19 + (n.status ? n.status.length * 17 + 1 : 0);
     const ty = (n.h - block) / 2 + 14;
-    g.append(...textLines(n.title, 40, ty, 19, "title"));
-    if (n.status) g.append(...textLines(n.status, 40, ty + n.title.length * 19 - 1, 17, "status-line"));
+    const tx = n.tight ? 14 : 40;
+    g.append(...textLines(n.title, tx, ty, 19, "title"));
+    if (n.status) g.append(...textLines(n.status, tx, ty + n.title.length * 19 - 1, 17, "status-line"));
     if (count > 1 && !isCurrent) {
       const bx = n.w - (n.thumb ? THUMB.w + THUMB.pad * 2 : 10);
       g.append(s("text", { class: "count", x: bx, y: 24, "text-anchor": "end", text: "×" + count }));
@@ -1687,12 +1954,155 @@ function drawDiagram() {
   canvas.replaceChildren(svg);
   mounted.board.scrollTop = top;
   mounted.layout = L;
+  mounted.facts = facts;
+  renderKey(!!run);
+  emphasize(hovered);
   if (run && state.fitted !== subj.key && facts.open) {
     state.fitted = subj.key;
     const n = L.nodes.find((x) => x.id === facts.open.step);
     if (n && n.y + n.h + 40 > mounted.board.clientHeight) requestAnimationFrame(() => scrollToNow(false));
   }
   syncLocate();
+}
+
+// ---------- key ----------
+
+/** A small sample of a diagram mark, drawn with the diagram's own classes. */
+function keySample(kind) {
+  const svg = s("svg", { viewBox: "0 0 40 18", width: 40, height: 18, class: "graph key-sample" + (kind === "selected" ? "" : ""), "aria-hidden": "true" });
+  const line = (cls, marker) => s("g", { class: "route " + cls }, s("path", { class: "line", d: "M3 9 H33", "marker-end": "url(#key-arrow-" + marker + ")" }));
+  const defs = s("defs", {}, ["base", "back", "taken", "latest"].map((k) => s("marker", { id: "key-arrow-" + k, viewBox: "0 0 10 10", refX: 8.5, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto", markerUnits: "userSpaceOnUse" }, s("path", { d: "M1,1.5 L8.5,5 L1,8.5", class: "arrowhead " + k }))));
+  svg.append(defs);
+  if (kind === "fwd") svg.append(line("role-fwd", "base"));
+  else if (kind === "back") svg.append(line("role-back r-back loop", "back"));
+  else if (kind === "taken") svg.append(line("role-fwd taken", "taken"));
+  else if (kind === "latest") svg.append(line("role-fwd taken latest", "latest"));
+  else {
+    const g = s("g", { class: kind === "start" ? "start cell" : "node cell " + kind });
+    g.append(s("rect", { class: "halo", x: 1.5, y: 1.5, width: 37, height: 15, rx: 6 }), s("rect", { class: "box", x: 4.5, y: 4.5, width: 31, height: 9, rx: 3.5 }));
+    svg.append(g);
+  }
+  return svg;
+}
+
+/**
+ * What the diagram's marks mean. Every mark differs by more than color: a
+ * ring, a dash, a weight or an icon.
+ */
+function renderKey(isRun) {
+  const body = mounted?.key?.querySelector(".key-body");
+  if (!body || body.dataset.mode === String(isRun)) return;
+  body.dataset.mode = String(isRun);
+  const row = (sample, text) => h("li", {}, sample, h("span", { text }));
+  const kind = (k, text) => h("li", {}, h("span", { class: "key-kind k-" + k }, icon(k)), h("span", { text }));
+  body.replaceChildren(
+    h(
+      "ul",
+      { class: "key-list" },
+      row(keySample("selected"), "Selected step: a heavy ring"),
+      row(keySample("focus-sample"), "Keyboard focus: a thin outer ring"),
+      row(keySample("fwd"), "Moves on to a later step"),
+      row(keySample("back"), "Goes back to an earlier step: dashed"),
+      isRun ? row(keySample("taken"), "Taken by this run: heavier, labelled ×2 when repeated") : null,
+      isRun ? row(keySample("latest"), "This run's latest move") : null,
+      isRun ? row(keySample("node unvisited"), "Not reached in this run: dashed outline") : null,
+      isRun ? row(keySample("node current w-waiting"), "Current step: its line says what it waits on") : null,
+    ),
+    h("p", { class: "key-note", text: "Point at a route, or focus an outcome in the step panel, to light it: the step it leaves gets a dashed outline and the step it reaches is filled." }),
+    h("ul", { class: "key-list kinds" }, kind("agent", "Agent step"), kind("check", "Automatic check"), kind("call", "Runs a workflow"), kind("fork", "Runs branches")),
+  );
+}
+
+// ---------- route emphasis ----------
+
+let hovered = null;
+const routeRole = (e) => (e.loop ? "back" : e.to === END ? "end" : "fwd");
+const routeTip = h("div", { class: "route-tip", role: "tooltip", hidden: true });
+document.body.append(routeTip);
+
+function endName(wf, id) {
+  return id === END ? "End" : isStart(id) ? startLabel(wf, id) : stepTitle(wf, id);
+}
+
+/**
+ * Light one route: the line, the card it leaves, the card it reaches and a
+ * mark where it lands, with the matching rows in the inspector. A pointer
+ * also gets the route's meaning beside it. With nothing hovered, the route
+ * last clicked stays lit until the selection changes.
+ */
+function emphasize(edgeId, ev = null) {
+  hovered = edgeId;
+  const id = edgeId ?? state.pinnedEdge ?? null;
+  const svg = mounted?.canvas?.querySelector("svg.graph");
+  for (const el of document.querySelectorAll(".lit-route, .lit-from, .lit-to")) el.classList.remove("lit-route", "lit-from", "lit-to");
+  svg?.querySelector(".landing")?.remove();
+  for (const path of svg?.querySelectorAll("path.line[data-marker]") ?? []) {
+    path.setAttribute("marker-end", path.dataset.marker);
+    delete path.dataset.marker;
+  }
+  const e = id && mounted?.layout?.edges.find((x) => x.id === id);
+  svg?.classList.toggle("has-hover", !!e);
+  if (svg) svg.dataset.lit = e ? routeRole(e) : "";
+  if (!e || !svg) {
+    routeTip.hidden = true;
+    return;
+  }
+  for (const el of document.querySelectorAll('[data-edge="' + CSS.escape(e.id) + '"]')) el.classList.add("lit-route");
+  const line = svg.querySelector('g.route[data-edge="' + CSS.escape(e.id) + '"] path.line');
+  if (line) {
+    line.dataset.marker = line.getAttribute("marker-end");
+    line.setAttribute("marker-end", "url(#arrow-lit-" + routeRole(e) + ")");
+  }
+  svg.querySelector('[data-node="' + CSS.escape(e.from) + '"]')?.classList.add("lit-from");
+  svg.querySelector('[data-node="' + CSS.escape(e.to) + '"]')?.classList.add("lit-to");
+  const p = e.points.at(-1);
+  svg.append(s("g", { class: "landing", transform: "translate(" + p.x + "," + p.y + ")", "aria-hidden": "true" }, s("circle", { class: "ring", r: 10 }), s("circle", { class: "core", r: 3.5 })));
+  if (!ev || !edgeId) {
+    routeTip.hidden = true;
+    return;
+  }
+  const wf = subject()?.wf;
+  const step = wf?.steps.find((x) => x.id === e.from);
+  const count = mounted.facts?.edgeCounts.get(e.id) ?? 0;
+  const said = mounted.facts?.edgeOutcomes.get(e.id);
+  routeTip.replaceChildren(
+    ...[h("p", { class: "rt-path" }, h("span", { text: endName(wf, e.from) }), h("span", { class: "rt-arrow", text: e.loop ? " ↺ back to " : " → " }), h("b", { text: endName(wf, e.to) })),
+    ...e.outcomes.map((o) =>
+      h("p", { class: "rt-outcome" }, h("code", { text: o }), step?.outcomeNotes?.[o] ? h("span", {}, ...plainCode(step.outcomeNotes[o])) : null, said?.get(o) ? h("span", { class: "rt-taken", text: said.get(o) > 1 ? "taken " + said.get(o) + "×" : "taken" }) : null),
+    ),
+    count && !said?.size ? h("p", { class: "rt-taken", text: count > 1 ? "Taken " + count + " times in this run" : "Taken in this run" }) : null,
+    ].filter(Boolean),
+  );
+  routeTip.dataset.role = routeRole(e);
+  routeTip.hidden = false;
+  tipFor = e;
+  placeTip(ev);
+}
+
+// The explanation sits level with the card the route reaches, beside the
+// diagram or the card, so the landing stays in view. Without room on either side it follows the pointer.
+let tipFor = null;
+function placeTip(ev) {
+  if (routeTip.hidden) return;
+  const pad = 14;
+  const r = routeTip.getBoundingClientRect();
+  const box = mounted?.canvas?.querySelector("svg.graph")?.getBoundingClientRect();
+  const n = tipFor && mounted?.layout?.nodes.find((x) => x.id === tipFor.to);
+  let x = null;
+  let y = null;
+  if (box && n) {
+    // Beside the whole diagram when there is room, so no card is covered.
+    const right = box.right + pad + r.width <= innerWidth - 8 ? box.right + pad : box.left + n.x + n.w + pad;
+    const left = box.left + n.x - pad - r.width;
+    x = right + r.width <= innerWidth - 8 ? right : left >= 8 ? left : null;
+    y = Math.min(Math.max(8, box.top + n.y + n.h / 2 - r.height / 2), innerHeight - 8 - r.height);
+  }
+  if (x === null) {
+    x = ev.clientX + pad + r.width > innerWidth - 8 ? ev.clientX - pad - r.width : ev.clientX + pad;
+    y = ev.clientY + pad + r.height > innerHeight - 8 ? ev.clientY - pad - r.height : ev.clientY + pad;
+  }
+  routeTip.style.left = Math.max(8, x) + "px";
+  routeTip.style.top = Math.max(8, y) + "px";
 }
 
 const iconPath = (kind) => ({ agent: "M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM5 20a7 7 0 0 1 14 0", check: "M5 12.5l4.5 4.5L19 7.5", call: "M4 4h11v11H4zM9 9v11h11V9", fork: "M7 4v5a4 4 0 0 0 4 4h2a4 4 0 0 1 4 4v3M7 20V9" })[kind] ?? "";
@@ -1763,6 +2173,7 @@ function syncLocate() {
 function render() {
   app.dataset.view = parseRoute().kind;
   renderDetail();
+  syncNav();
 }
 
 const depth = (r) => (r.kind === "home" ? 0 : r.kind === "workflow" ? 1 : r.kind === "run" ? 1 + chain(runById(r.id) ?? { parent: null }).length : 9);
@@ -1818,7 +2229,7 @@ function goUp() {
     return backToRun(r.id, v?.step ?? null, r.n);
   }
   const run = r.kind === "run" && state.session && runById(state.session.focus);
-  location.hash = run?.parent ? "#/run/" + run.parent : "#/";
+  location.hash = run?.parent ? "#/run/" + run.parent : r.kind === "workflow" ? "#/workflows" : "#/runs";
 }
 
 $("#back").addEventListener("click", goUp);

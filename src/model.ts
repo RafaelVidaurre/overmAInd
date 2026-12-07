@@ -76,6 +76,13 @@ export interface Workflow {
   inputNotes?: Record<string, string>;
   /** Declared starts. Without them a run begins at the first step. */
   starts?: Record<string, Start>;
+  /** Select a named start when exactly one start accepts the supplied keys. */
+  startBy?: "inputs";
+  icon?: string;
+  iconColor?: string;
+  categories?: string[];
+  /** Keep this workflow out of the default viewer library. */
+  internal?: true;
   outputs: Fields;
   steps: Step[];
   revision: string;
@@ -176,10 +183,18 @@ export function startOf(flow: Workflow, name: string | undefined) {
 export function chooseStart(
   flow: Workflow,
   name: string | undefined,
+  supplied?: readonly string[],
 ): string | undefined {
   const names = Object.keys(flow.starts ?? {});
   if (name === undefined) {
     if (names.length <= 1) return names[0];
+    if (flow.startBy === "inputs" && supplied) {
+      const matching = names.filter((start) => {
+        const expected = flow.starts![start].inputs;
+        return expected.length === supplied.length && expected.every((key) => supplied.includes(key));
+      });
+      if (matching.length === 1) return matching[0];
+    }
     throw new Problem(
       "START_REQUIRED",
       flow.file +

@@ -6,7 +6,7 @@ description: Create or revise reusable Markdown workflow graphs, outcomes, and c
 Use Node.js 24+ and run commands from the user's project. Invoke this skill’s bundled CLI for every command, including the arguments returned for the next step. This keeps the instructions and runtime on the same release. Replace `SKILL_DIR` with the absolute directory containing this SKILL.md:
 
 ```sh
-npx --yes --prefer-offline --package="SKILL_DIR/assets/overmaind-0.9.0.tgz" -- overmaind list
+npx --yes --prefer-offline --package="SKILL_DIR/assets/overmaind-0.10.0.tgz" -- overmaind list
 ```
 
 Use `overmaind new NAME` to scaffold a discovered workflow under `.overmaind/workflows/`. One Markdown file suffices. Give it a `#` title, a short description of when to use it, and `##` headings for steps. Write each step so a fresh agent can act using its supplied inputs.

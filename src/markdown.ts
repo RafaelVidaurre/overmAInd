@@ -294,7 +294,7 @@ export class Library {
           visit(child, [...stack, path]);
           let chosen: string | undefined;
           try {
-            chosen = chooseStart(flows[child], binding.start);
+            chosen = chooseStart(flows[child], binding.start, Object.keys(binding.bindings ?? {}));
           } catch (e) {
             throw new Problem(
               "INVALID",
@@ -340,7 +340,7 @@ export class Library {
     );
     requireThat(heads.length, "Define at least one ## step.");
     const intro = nodes.slice(0, heads[0]);
-    const header = config(intro, ["inputs", "outputs", "starts"]);
+    const header = config(intro, ["inputs", "outputs", "starts", "startBy", "icon", "iconColor", "categories", "internal"]);
     const { inputs, notes } = inputList(header.inputs);
     const outputs = object(header.outputs ?? {}, "outputs");
     const description = text(intro.filter((n) => !configBlock(n)));
@@ -526,6 +526,27 @@ export class Library {
       steps.map((step, index) => [step.id, { step, index }]),
     );
     const starts = startList(header.starts, inputs, byId);
+    const { startBy, icon, iconColor, internal } = header;
+    const categories = header.categories === undefined
+      ? []
+      : strings(header.categories, "categories").map((category) => category.trim().normalize("NFC"));
+    requireThat(
+      new Set(categories.map((category) => category.toLowerCase())).size === categories.length,
+      "Duplicate categories.",
+    );
+    requireThat(internal === undefined || typeof internal === "boolean", "internal must be true or false.");
+    requireThat(
+      startBy === undefined || (startBy === "inputs" && starts),
+      "startBy: inputs requires named starts.",
+    );
+    requireThat(
+      icon === undefined || (typeof icon === "string" && /^[a-z][a-z0-9-]{0,31}$/i.test(icon.trim())),
+      "icon must be an icon name.",
+    );
+    requireThat(
+      iconColor === undefined || (typeof iconColor === "string" && /^[a-z][a-z0-9-]{0,31}$/i.test(iconColor.trim())),
+      "iconColor must be a color name.",
+    );
     const from = (first: string) => {
       const reachable = new Set<string>();
       const pending = [first];
@@ -572,13 +593,18 @@ export class Library {
       "Unreachable steps: " + unreachable.map((s) => s.id).join(", "),
     );
     this.shared.set(file, shared);
-    const model = {
+    const model: Omit<Workflow, "revision"> = {
       file,
       title,
       description,
       inputs,
       ...(notes ? { inputNotes: notes } : {}),
       ...(starts ? { starts } : {}),
+      ...(startBy === "inputs" ? { startBy } : {}),
+      ...(typeof icon === "string" ? { icon: icon.trim().toLowerCase() } : {}),
+      ...(typeof iconColor === "string" ? { iconColor: iconColor.trim().toLowerCase() } : {}),
+      ...(categories.length ? { categories } : {}),
+      ...(internal === true ? { internal } : {}),
       outputs,
       steps,
     };

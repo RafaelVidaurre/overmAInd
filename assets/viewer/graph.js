@@ -25,6 +25,7 @@ const PAD_B = 12;
 const GAP_ROW = 30;
 const GAP_SIDE = 18;
 const GAP_SAT = 10;
+const GAP_COL = 10; // between alternatives sharing a row
 /** A run's latest published thumbnail, drawn at the right of its step card. */
 export const THUMB = { w: 56, h: 42, pad: 8 };
 
@@ -79,6 +80,60 @@ function assignLanes(buses) {
 }
 
 /**
+ * Steps from `spine[i]` that a run takes one of, in column order, or null.
+ * Members share one next step and route nowhere else, except that the first
+ * column may also loop back along the left gutter. Each member is entered
+ * only from its own start (when the row is first and every start lands in
+ * it), from the step just above, or, for the last column only, from one start
+ * through the right gutter, so no route has to cross another card.
+ */
+function alternatives(wf, spine, i, { sides, incoming, outgoing, declared }) {
+  const index = new Map(spine.map((s, j) => [s.id, j]));
+  const prev = spine[i - 1];
+  if (prev && sides.get(prev.id).length) return null;
+  for (const k of [3, 2]) {
+    const members = spine.slice(i, i + k);
+    if (members.length < k) continue;
+    const ids = new Set(members.map((m) => m.id));
+    const next = spine[i + k]?.id ?? END;
+    const looping = [];
+    const ok = members.every((m) => {
+      if (sides.get(m.id).length) return false;
+      const outs = outgoing.get(m.id) ?? [];
+      if (!outs.some((e) => e.to === next)) return false;
+      let loops = false;
+      for (const e of outs) {
+        if (e.to === next) continue;
+        if (index.get(e.to) < i) loops = true;
+        else return false;
+      }
+      let starts = 0;
+      for (const e of incoming.get(m.id) ?? []) {
+        if (isStart(e.from)) starts++;
+        else if (prev && e.from === prev.id) continue;
+        else if (index.get(e.from) >= i + k) loops = true;
+        else return false;
+      }
+      if (starts > 1) return false;
+      if (loops) looping.push(m);
+      return true;
+    });
+    if (!ok || looping.length > 1) continue;
+    // Starts that land here either all land here, one per member, above the
+    // first row; or one start reaches the last column from the right gutter.
+    const landing = wf.starts.filter((st) => ids.has(st.at));
+    const above = i === 0 && declared && landing.length === wf.starts.length && new Set(landing.map((st) => st.at)).size === landing.length;
+    const entered = landing.length === 1 && !above ? members.find((m) => m.id === landing[0].at) : null;
+    if (landing.length && !above && (!entered || entered === looping[0] || (prev && (incoming.get(entered.id) ?? []).some((e) => e.from === prev.id)))) continue;
+    // A member drawn first keeps the left gutter for its loops; one entered
+    // from the right gutter goes last.
+    const order = looping.length ? [looping[0], ...members.filter((m) => m !== looping[0])] : members;
+    return entered ? [...order.filter((m) => m !== entered), entered] : order;
+  }
+  return null;
+}
+
+/**
  * @param wf {steps, edges, starts}
  * @param opts {width, compact, media: Set of step IDs with a thumbnail,
  *   status: Map of step ID to a one-line status shown on the card}
@@ -121,10 +176,27 @@ export function layoutWorkflow(wf, opts = {}) {
   const spine = steps.filter((s) => !parentOf.has(s.id));
   const sides = new Map(spine.map((s) => [s.id, []]));
   for (const s of steps) if (parentOf.has(s.id)) sides.get(parentOf.get(s.id)).push(s);
-  const row = new Map(spine.map((s, i) => [s.id, i]));
+  const declared = wf.starts.some((s) => s.name !== null);
+
+  // Card width, before rows: alternatives split it into columns.
+  const width = opts.width ?? 640;
+  const LS = compact ? 8 : 10;
+  const LZ = compact ? 54 : 70;
+
+  // Rows: usually one step each. Alternatives, steps a run takes one of that
+  // all continue to the same step, share a row so they read as a choice
+  // rather than a sequence (see alternatives()).
+  const rows = [];
+  for (let i = 0; i < spine.length; ) {
+    const group = opts.noAlternatives ? null : alternatives(wf, spine, i, { sides, incoming, outgoing, declared });
+    rows.push(group ?? [spine[i]]);
+    i += group?.length ?? 1;
+  }
+  const row = new Map();
+  rows.forEach((list, i) => list.forEach((s) => row.set(s.id, i)));
   const hasEnd = wf.edges.some((e) => e.to === END);
-  if (hasEnd) row.set(END, spine.length);
-  const last = spine.length - 1;
+  if (hasEnd) row.set(END, rows.length);
+  const last = rows.length - 1;
 
   // Classify routes.
   const routes = [];
@@ -141,13 +213,14 @@ export function layoutWorkflow(wf, opts = {}) {
   }
 
   // Starts: a stem from the start directly above the first step; any other
-  // start reaches its step through the right gutter.
-  const declared = wf.starts.some((s) => s.name !== null);
+  // start reaches its step through the right gutter. Starts into
+  // alternatives sit above their own column, each with its own stem.
   const startRoutes = routes.filter((r) => r.cls === "start");
   const first = spine[0]?.id;
+  const aligned = rows[0]?.length > 1 && wf.starts.some((st) => rows[0].some((m) => m.id === st.at));
   let stemStart = null;
   for (const r of startRoutes) if (r.edge.to === first && !stemStart) stemStart = r;
-  for (const r of startRoutes) r.cls = r === stemStart ? "start-stem" : "skip";
+  for (const r of startRoutes) r.cls = aligned || r === stemStart ? "start-stem" : "skip";
 
   // Buses per side, grouped by destination.
   const busesOf = (cls) => {
@@ -170,29 +243,41 @@ export function layoutWorkflow(wf, opts = {}) {
   const nL = assignLanes(backBuses);
   const nR = assignLanes(skipBuses);
 
-  const LS = compact ? 8 : 10;
-  const LZ = compact ? 54 : 70;
   const hasLeftLabels = routes.some((r) => r.cls === "back");
   const hasRightLabels = routes.some((r) => r.cls === "skip" && !isStart(r.edge.from));
   const leftW = nL ? M + nL * LS + 8 + (hasLeftLabels ? LZ : 0) : M;
   const rightW = nR || steps.some((s) => sides.get(s.id)?.length) ? (hasRightLabels ? LZ : 16) + 8 + nR * LS + M : M;
-  const width = opts.width ?? 640;
-  const W = Math.max(compact ? 190 : 220, Math.min(compact ? 420 : 380, width - leftW - rightW));
+  // Three alternatives side by side need a wider card column than one step.
+  const widest = Math.max(1, ...rows.map((list) => list.length));
+  const W = Math.max(compact ? 190 : 220, Math.min(compact ? 420 : widest >= 3 ? 3 * 172 + 2 * GAP_COL : 380, width - leftW - rightW));
   const cardX = leftW;
   const total = leftW + W + rightW;
+  // Alternatives may also take the right gutter when no route runs through
+  // it beside their row. Too narrow to read side by side, they go back to
+  // one per row.
+  const groupRow = rows.findIndex((list) => list.length > 1);
+  const minCol = compact ? 112 : 160;
+  const roomy = (w) => rows.every((list) => list.length < 2 || (w - GAP_COL * (list.length - 1)) / list.length >= (compact ? 140 : 160));
+  const spanW = groupRow < 0 || roomy(W) || skipBuses.some((b) => b.lo <= groupRow && b.hi >= groupRow) ? W : W + rightW - M;
+  const colW = (k) => (spanW - GAP_COL * (k - 1)) / k;
+  const colX = (k, j) => cardX + j * (colW(k) + GAP_COL);
+  if (rows.some((list) => list.length > 1 && colW(list.length) < minCol))
+    return layoutWorkflow(wf, { ...opts, noAlternatives: true });
 
   // Cards carry a title, an optional one-line status (run pages) and an
   // optional thumbnail. Everything else lives in the inspector.
-  const measure = (s, w) => {
-    const thumb = media.has(s.id);
-    const textW = w - 46 - (thumb ? THUMB.w + THUMB.pad : 0) - 10;
+  // A narrow column drops the kind icon and allows a third title line.
+  const measure = (s, w, column = false) => {
+    const tight = w < 160;
+    const thumb = media.has(s.id) && !tight;
+    const textW = w - (tight ? 24 : 46) - (thumb ? THUMB.w + THUMB.pad : 0) - 10;
     const titleChars = Math.max(10, Math.floor(textW / 7.6));
-    const title = wrap(s.title || s.id, titleChars, thumb && textW < 160 ? 3 : 2);
+    const title = wrap(s.title || s.id, titleChars, tight || (column && w < 240) || (thumb && textW < 160) ? 3 : 2);
     const line = status.get(s.id);
     const statusLine = line ? wrap(line, Math.max(12, Math.floor(textW / 7)), 2) : null;
     const text = PAD_T + title.length * TITLE_LH + (statusLine ? statusLine.length * (STATUS_LH - 1) : 0) + PAD_B - 3;
     const h = Math.max(text, thumb ? THUMB.h + 2 * THUMB.pad : 0, 44);
-    return { title, status: statusLine, thumb, h };
+    return { title, status: statusLine, thumb, h, tight };
   };
 
   const nodes = [];
@@ -207,14 +292,18 @@ export function layoutWorkflow(wf, opts = {}) {
     y += 12 + 18;
   } else {
     const ordered = [...wf.starts].sort((a, b) => (a.at === first) - (b.at === first));
-    const side = !compact && ordered.length === 2 && W >= 340;
-    const sw = side ? (W - 10) / 2 : W;
+    // Starts into alternatives sit above their own column.
+    const k = rows[0]?.length ?? 1;
+    const column = (st) => (aligned ? rows[0].findIndex((m) => m.id === st.at) : -1);
+    const side = aligned || (!compact && ordered.length === 2 && W >= 340);
+    const sw = aligned ? colW(k) : side ? (W - 10) / 2 : W;
     let x = cardX;
     let rowH = 0;
     const startNodes = [];
-    for (const s of side ? [...ordered].reverse() : ordered) {
+    for (const s of aligned ? [...ordered].sort((a, b) => column(a) - column(b)) : side ? [...ordered].reverse() : ordered) {
+      if (aligned) x = colX(k, column(s));
       const chars = Math.max(10, Math.floor((sw - 40) / 6.9));
-      const title = wrap(s.description ?? s.name, chars, 2);
+      const title = wrap(s.description ?? s.name, chars, aligned && sw < 240 ? 3 : 2);
       const h = 12 + title.length * 17 + 10;
       const n = { id: s.name === null ? "@start" : "@start:" + s.name, role: "start", x, y, w: sw, h, name: s.name, title, inputs: s.inputs };
       startNodes.push(n);
@@ -234,8 +323,22 @@ export function layoutWorkflow(wf, opts = {}) {
     y += GAP_ROW - 8;
   }
 
-  // Spine cards with their side steps.
-  for (const [i, s] of spine.entries()) {
+  // Rows of cards: one step with its side steps, or alternatives side by side.
+  for (const [i, list] of rows.entries()) {
+    if (list.length > 1) {
+      const k = list.length;
+      const ms = list.map((s) => measure(s, colW(k), true));
+      const h = Math.max(...ms.map((m) => m.h));
+      list.forEach((s, j) => {
+        const n = { id: s.id, role: "step", step: s, x: colX(k, j), y, w: colW(k), ...ms[j], h, column: j, alternatives: k };
+        nodes.push(n);
+        node.set(s.id, n);
+      });
+      y += h;
+      if (i < rows.length - 1 || hasEnd) y += GAP_ROW;
+      continue;
+    }
+    const s = list[0];
     const m = measure(s, W);
     const n = { id: s.id, role: "step", step: s, x: cardX, y, w: W, h: m.h, ...m };
     nodes.push(n);
@@ -251,7 +354,7 @@ export function layoutWorkflow(wf, opts = {}) {
       node.set(sub.id, sn);
       y += sm.h + (k < subs.length - 1 ? GAP_SAT : 0);
     }
-    if (i < spine.length - 1 || hasEnd) y += GAP_ROW;
+    if (i < rows.length - 1 || hasEnd) y += GAP_ROW;
   }
   if (hasEnd) {
     const n = { id: END, role: "end", x: cardX, y, w: 72, h: 28 };
@@ -307,14 +410,18 @@ export function layoutWorkflow(wf, opts = {}) {
     const item = { id: e.id, from: e.from, to: e.to, outcomes: e.outcomes, cls: r.cls, loop: e.loop, points: [], label: null, dot: null };
     const text = routeLabel(e.outcomes);
     if (r.cls === "next" || r.cls === "start-stem") {
-      const x = to.role === "end" ? Math.min(stemX, to.x + to.w / 2) : stemX;
-      const fromX = from.role === "start" && from.name === null ? from.x + from.w / 2 : r.cls === "start-stem" ? Math.min(from.x + STEM, from.x + from.w / 2) : x;
+      // Stems run down each card's left; a branch into, or a merge out of,
+      // alternatives turns once between the rows.
+      const x = to.role === "end" ? Math.min(stemX, to.x + to.w / 2) : to.x + STEM;
+      const fromX = from.role === "start" && from.name === null ? from.x + from.w / 2 : r.cls === "start-stem" ? Math.min(from.x + STEM, from.x + from.w / 2) : from.x + STEM;
+      const merge = Boolean(from.alternatives);
+      const turn = merge ? to.y - 9 : to.y - 12;
       item.points = [
         { x: fromX, y: from.y + from.h },
         { x, y: to.y },
       ];
-      if (fromX !== x) item.points.splice(1, 0, { x: fromX, y: to.y - 12 }, { x, y: to.y - 12 });
-      if (text) item.label = { x: x + 8, y: to.y - 11, text, anchor: "start" };
+      if (fromX !== x) item.points.splice(1, 0, { x: fromX, y: turn }, { x, y: turn });
+      if (text) item.label = merge ? { x: fromX + 8, y: from.y + from.h + 12, text, anchor: "start" } : { x: x + 8, y: to.y - 11, text, anchor: "start" };
     } else if (r.cls === "side-out") {
       const x = cardX + SIDE_X;
       item.points = [
@@ -368,6 +475,31 @@ export function layoutWorkflow(wf, opts = {}) {
     out.push(item);
   }
   return { width: total, height, cardX, cardW: W, nodes, edges: out };
+}
+
+/**
+ * Which laid-out routes draw their outcome label. A label repeated on more
+ * than two routes (a shared fallback such as one "recheck" from every step,
+ * or "settled" on every stem) is drawn once, on the topmost route a run took
+ * or else the topmost route, and again on every loop the run took: a run
+ * going back is news. Routes in focus always keep theirs.
+ */
+export function visibleLabels(edges, { taken = () => 0, focus = () => false } = {}) {
+  const byText = new Map();
+  for (const e of edges) if (e.label) byText.set(e.label.text, [...(byText.get(e.label.text) ?? []), e]);
+  const topmost = (list) => list.reduce((a, b) => (b.label.y < a.label.y ? b : a));
+  const show = new Set();
+  for (const list of byText.values()) {
+    if (list.length <= 2) {
+      for (const e of list) show.add(e);
+      continue;
+    }
+    const used = list.filter((e) => taken(e) > 0);
+    for (const e of used) if (e.loop) show.add(e);
+    if (!used.some((e) => show.has(e))) show.add(topmost(used.length ? used : list));
+  }
+  for (const e of edges) if (e.label && focus(e)) show.add(e);
+  return show;
 }
 
 /** Rounded orthogonal SVG path through the given points. */

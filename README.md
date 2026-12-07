@@ -7,21 +7,22 @@ overmAInd is a local CLI for following workflows written in Markdown. An agent i
 With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install the current release:
 
 ```sh
-npx skills add RafaelVidaurre/overmAInd@v0.9.0
+npx skills add RafaelVidaurre/overmAInd@v0.10.0
 ```
 
 Select `overmaind-author`, `overmaind-run`, or both, and choose your agent. Then ask **“Use overmaind-author to create a draft workflow”** or **“Use overmaind-run to follow the draft workflow.”** Each skill includes the built CLI. The first invocation can fetch runtime dependencies into npm's cache. Workflows and run state belong to the project where the agent runs the command.
 
-You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.9.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
+You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.10.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
 
 ### Standalone terminal command
 
 To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.9.0/overmaind-0.9.0.tgz
+npm install --global https://github.com/RafaelVidaurre/overmAInd/releases/download/v0.10.0/overmaind-0.10.0.tgz
 overmaind --version
 ```
+
 
 ## Updating
 
@@ -29,7 +30,7 @@ Choose a tag from the [release notes](https://github.com/RafaelVidaurre/overmAIn
 
 Each installed skill runs a release-specific CLI archive so npm caches different releases separately. Use its documented command prefix with `--version` to see the active runtime. `overmaind --version` reports the standalone executable on your PATH. Restart a running viewer after updating it, then refresh any open viewer tabs.
 
-Version 0.9.0 can resume runs created by 0.1.0 through 0.8.0, including outstanding visit claims. The first successful write or an explicit `overmaind migrate` upgrades storage to format 3. Stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
+Version 0.10.0 can resume runs created by 0.1.0 through 0.9.0, including outstanding visit claims. Upgrading from 0.5.0 or later keeps storage format 3. For older versions, stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
 
 ## Use it in your project
 
@@ -110,6 +111,21 @@ Each visit receives the workflow inputs by default and can see the previous resu
 
 A reported outcome chooses a route. The JSON result carries the work or evidence. An inline routing table declares its outcome labels. A reusable Markdown step can declare `outcomes` in its own flow block, as a list or as a mapping from each outcome to what it means, with a `#` title and instructions beneath it. A workflow step references that file with `use` and supplies its own routing table. Validation checks that it maps every declared outcome exactly once. [Reusable step](.overmaind/steps/editorial/evaluate.md) · [Workflow using it](.overmaind/workflows/editorial/draft.md)
 
+### Organizing workflows
+
+Set the workflow card’s icon, color, and categories in its opening flow block.
+
+```flow
+icon: cube
+iconColor: teal
+categories: [Art, 3D]
+```
+
+Set `internal: true` on a helper to keep it out of the default workflow list. Its callers can still open it.
+
+- Icons include `workflow`, `image`, `cube`, `brush`, `pen`, `doc`, `code`, `bug`, `check`, `review`, `package`, `rocket`, `chart`, `data`, `chat`, `search`, `sound`, `video`, `globe` and `gear`.
+- Colors include `gray`, `red`, `orange`, `amber`, `green`, `teal`, `blue`, `indigo`, `violet` and `pink`.
+
 ### Ways to start
 
 By default a run begins at the first step and needs every input. A workflow with more than one way in declares named `starts`. Each start names its first step, the inputs it needs (a subset of `inputs`, all of them by default), and a short description. Validation checks that every step a start can reach, and every output, reads only inputs that start supplies.
@@ -129,11 +145,11 @@ starts:
     description: Begin from an existing sketch
 ```
 
-Choose one with `start WORKFLOW --start NAME`. A workflow with several starts refuses a start command without `--start` and lists them. A caller chooses one with `start: NAME` next to `call`, or in a fork branch. The run records the start it used; `list` and the viewer show every start with its inputs.
+Choose a start with `start WORKFLOW --start NAME`. Add `startBy: inputs` to the opening flow block to select the only start whose required input keys exactly match the supplied keys. If there is no unique match, the CLI lists the starts and asks for an explicit choice. A call or fork branch can choose explicitly with `start: NAME`. When the called workflow uses `startBy: inputs`, its `with` keys can select the start. The run records the start it used; `list` and the viewer show every start with its inputs.
 
 ### Calling a workflow
 
-Place a call in a step’s flow block. Paths for `call` and `use` are relative to the containing file. The child receives the explicit inputs in `with`; its public outputs become the calling step’s result. For a single call, the optional `select` field names a returned output whose value selects a route in the caller.
+Place a call in a step’s flow block. Paths for `call` and `use` are relative to the containing file. The child receives the explicit inputs in `with`; its public outputs become the calling step’s result. For a single call, the optional `select` field names a returned output whose value selects a route in the caller. When that output is the child's `$last.outcome`, the viewer describes each of the caller's outcomes with the child's own description of the outcome it ended on, unless the call declares `outcomes` with descriptions of its own.
 
 ```flow
 call: ./draft.md
@@ -211,13 +227,13 @@ The integration keeps the claim in its local service, retries delivery if interr
 
 ## Live viewer
 
-Run `overmaind viewer` and open the printed URL. The home page shows outstanding decisions, released steps, open runs, and the project's workflows. A review with a linked action opens directly in the tool that requested it.
+Run `overmaind viewer` and open the printed URL. **Runs** (`#/runs`) puts decisions, released steps and blocked runs first, then open runs, then earlier runs. **Workflows** (`#/workflows`) lists every workflow once with its icon and categories. Filter by category (`#/workflows/category/NAME`) or search. Workflows marked `internal: true` sit under Internal workflows; any other workflow is listed whether or not something calls it. "Customize icons and categories" on that page, and on each workflow's details, shows the lines to add and the available icons and colors. The bare URL opens Runs, or Workflows before the first run. A review with a linked action opens directly in the tool that requested it.
 
 When a step needs a person's approval, the agent can run `overmaind wait RUN VISIT --claim KEY --approval --reason TEXT`. Include an action URL when the person can make that decision in a tool. When an external tool confirms a job is executing, use `wait --processing` with its description. Use `wait --clear` when the dependency resolves and work on the same step continues. An agent that releases a step leaves it available for a successor. A claim identifies its owner until completion, release, or takeover.
 
-Open a workflow to explore its diagram before starting a run. Select an entry point for its inputs and CLI command, or select a step to inspect its instructions, outcomes, and routes. Called workflows can be opened from their call sites.
+Open a workflow to explore its diagram before starting a run. Steps a run takes only one of, such as making an image or reviewing one the person supplied, sit side by side when they lead to the same step. Select a start to see what happens first and what you supply; its input names and `overmaind start` command are one disclosure away. Any discoverable workflow can be started this way, including one that other workflows call. Select a step to see what it does or runs, what each outcome means, and where it leads. Point at a route to highlight where it leaves and where it lands, with the meaning of its outcomes. Colors follow the graph and the run, not outcome names: a selected step has a heavy ring, a route back to an earlier step is dashed amber, and routes a run took are heavier. The Key on the diagram explains each mark. The step's outcome rows highlight the same routes from the keyboard or a touch screen. An outcome label repeated on many routes, such as one fallback from every step, is drawn once. Return keys, the file and its revision sit under Technical details.
 
-Open a run to see its current work, the route it took, and recent history. Called runs use the name the author gave the call. Select a thumbnail to open the result attached to that visit. Earlier attempts, execution details, and other attachments are available from the visit.
+Open a run to see its current work, the route it took, and recent history. Routes the run took keep their labels, and a step's outcomes say which the run took. Called runs use the name the author gave the call. Select a thumbnail to open the result attached to that visit. Earlier attempts, execution details, and other attachments are available from the visit.
 
 The viewer follows changes to workflow Markdown and local run state while agents work. Browsing is read-only. See `overmaind viewer --help` for binding and reverse-proxy options.
 

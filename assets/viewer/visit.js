@@ -9,7 +9,7 @@
 // refreshes instead of being fetched again.
 
 import { attachOrbitControls, createModelView, createOrbit, LIMITS, ModelError, parseGLB } from "/assets/model.js";
-import { bytes, chip, disclose, externalUrl, h, icon, localPath, narrow, plural, span, time } from "/assets/ui.js";
+import { bytes, chip, disclose, externalUrl, h, icon, localPath, narrow, plainCode, plural, span, time } from "/assets/ui.js";
 
 export const visitHref = (run, n) => "#/run/" + run + "/visit/" + n;
 const named = (run) => typeof run?.name === "string" && run.name.trim() !== "";
@@ -799,7 +799,12 @@ export function createVisits(ctx) {
         h("b", { text: label }),
         where ? h("span", { class: "hint" }, " in ", where) : null,
         h("p", { text: visit.waiting.reason }),
-        processing ? h("span", { class: "w-time" }, "started ", time(visit.waiting.since)) : time(visit.waiting.since, "since "),
+        processing ? h("span", { class: "w-time" }, "started ", time(visit.waiting.since)) : time(visit.waiting.since, decision ? "requested " : "began waiting "),
+        // This viewer is read-only. Without a review link, the decision goes
+        // to whoever holds the step.
+        decision && !actionButton(visit.waiting.action)
+          ? h("p", { class: "wb-how" }, "No review link was given. Tell ", visit.owner ? h("b", { text: visit.owner }) : "the agent working on this run", visit.owner ? ", which holds this step," : "", " what you decide.")
+          : null,
       ),
       decision ? actionButton(visit.waiting.action) : null,
       processing ? ctx.activityBar() : null,
@@ -1042,11 +1047,14 @@ export function createVisits(ctx) {
     if (!v.ended) return null;
     const next = v.next && v.next !== "@end" ? h("button", { type: "button", class: "link-button", text: ctx.stepTitle(wf, v.next), onclick: () => ctx.backToRun(run.id, v.next) }) : h("span", { text: "End" });
     const chosen = ctx.chosenOutcome(wf, v);
+    // What the outcome means, as the author describes it.
+    const note = chosen ? wf?.steps.find((x) => x.id === v.step)?.outcomeNotes?.[chosen] : null;
     return h(
       "div",
       { class: "outcome-block" },
       h("span", { class: "label", text: chosen ? "Outcome" : "Then" }),
       h("p", {}, chosen ? [h("span", { class: "outcome", text: chosen }), h("span", { class: "arrow", text: " → " })] : null, next),
+      note ? h("p", { class: "note" }, ...plainCode(note)) : null,
     );
   }
 
@@ -1103,7 +1111,7 @@ export function createVisits(ctx) {
   function header(run, wf, v, el) {
     const titleFocused = document.activeElement?.tagName === "H1" && el.contains(document.activeElement);
     const path = ctx.chain(run);
-    const crumbs = h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/", text: "Home" }));
+    const crumbs = h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/runs", text: "Runs" }));
     path.forEach((r) => crumbs.append(h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("a", { href: "#/run/" + r.id, text: ctx.runName(r) })));
     const list = attemptsOf(run, v.step);
     const i = list.indexOf(v);
@@ -1161,8 +1169,8 @@ export function createVisits(ctx) {
       lastSig = null;
     }
     if (!run || !v) {
-      mounted.head.replaceChildren(h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/", text: "Home" }), run ? [h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("a", { href: "#/run/" + run.id, text: ctx.runName(run) })] : null));
-      mounted.main.replaceChildren(h("div", { class: "notice" }, h("h2", { text: "Visit not found" }), h("p", { text: "This run has no visit #" + n + "." }), run ? h("a", { class: "btn", href: "#/run/" + run.id, text: "Back to the run" }) : h("a", { class: "btn", href: "#/", text: "Go home" })));
+      mounted.head.replaceChildren(h("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, h("a", { href: "#/runs", text: "Runs" }), run ? [h("span", { class: "sep", "aria-hidden": "true", text: "/" }), h("a", { href: "#/run/" + run.id, text: ctx.runName(run) })] : null));
+      mounted.main.replaceChildren(h("div", { class: "notice" }, h("h2", { text: "Visit not found" }), h("p", { text: "This run has no visit #" + n + "." }), run ? h("a", { class: "btn", href: "#/run/" + run.id, text: "Back to the run" }) : h("a", { class: "btn", href: "#/runs", text: "All runs" })));
       mounted.side.replaceChildren();
       return;
     }

@@ -81,7 +81,7 @@ function newRun(
   parent?: string,
   name?: string,
 ): Run {
-  const start = chooseStart(flow, name);
+  const start = chooseStart(flow, name, Object.keys(inputs));
   checkInputs(flow, inputs, start);
   return {
     id: randomUUID(),

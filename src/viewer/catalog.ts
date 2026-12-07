@@ -134,6 +134,10 @@ export class WorkflowCatalog {
         file,
         name: this.name(file),
         title: flow?.title ?? null,
+        icon: flow?.icon,
+        iconColor: flow?.iconColor,
+        categories: flow?.categories,
+        internal: flow?.internal,
         summary: flow ? summary(flow.description) : "",
         steps: flow?.steps.length ?? 0,
         inputs: flow ? [...flow.inputs] : [],
@@ -200,12 +204,16 @@ export class WorkflowCatalog {
         problems: [],
       };
     } else {
-      const graph = workflowDTO(flow);
+      const graph = workflowDTO(flow, (child) => snap.loaded.get(child));
       dto = {
         file,
         name: this.name(file),
         revision: flow.revision,
         title: flow.title,
+        icon: flow.icon,
+        iconColor: flow.iconColor,
+        categories: flow.categories,
+        internal: flow.internal,
         description: prose(flow.description),
         inputs: flow.inputs.map((name) => ({
           name,

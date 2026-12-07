@@ -57,7 +57,92 @@ export const ICONS = {
   arrow: "M5 12h14M13 6l6 6-6 6",
   home: "M4 11l8-7 8 7M6 9.5V20h12V9.5",
   info: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 11v5M12 7.8v.01",
+  runs: "M4 6.5h3M4 12h3M4 17.5h3M10 6.5h10M10 12h10M10 17.5h10",
 };
+
+// Workflow icons an author may name in a workflow's `icon`, and the colors
+// for `iconColor`. Anything else falls back to the plain workflow mark and a
+// neutral tint, so an unknown name never breaks a page.
+export const WORKFLOW_ICONS = {
+  workflow: "M6.5 4.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM17.5 15.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6.5 8.5v3a3 3 0 0 0 3 3h5a3 3 0 0 1 3 3M12.5 6.5h5v5",
+  image: "M4.5 5h15v14h-15zM4.5 16l4.5-4.5 4 4 2.5-2.5 4 4M15.5 9.5v.01",
+  cube: ICONS.cube,
+  brush: "M14.5 4.5l5 5-7.5 7.5-5-5zM7 12l-1.5 1.5c-1.5 1.5-1 3-2.5 5.5 2.5-.5 4.5-.5 6-2L10.5 15.5",
+  pen: "M15.5 4.5l4 4L9 19H5v-4zM13 7l4 4",
+  doc: ICONS.doc,
+  code: "M8.5 7l-5 5 5 5M15.5 7l5 5-5 5M13.5 4.5l-3 15",
+  bug: "M8 9.5a4 4 0 0 1 8 0v4.5a4 4 0 0 1-8 0zM12 9.5V18M4 12.5h4M16 12.5h4M5 7.5l3 2M19 7.5l-3 2M5 18l3-2M19 18l-3-2M9.5 5.5L8.5 4M14.5 5.5L15.5 4",
+  check: "M5 12.5l4.5 4.5L19 7.5",
+  review: "M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  package: "M4 7.5L12 3.5l8 4v9l-8 4-8-4zM4 7.5l8 4 8-4M12 11.5v9M8 5.5l8 4",
+  rocket: "M12 15l-3-3c1.5-4.5 4.5-7.5 10.5-8.5-1 6-4 9-8.5 10.5zM9 12l-4.5.5L7 9.5h3.5M12 15l-.5 4.5 3-2.5v-3.5M6 16.5c-1.5 1-2 3-2 3.5.5 0 2.5-.5 3.5-2",
+  chart: "M4.5 19.5h15M7 16v-4M11.5 16V7.5M16 16v-6.5",
+  data: "M5 6c0-1.4 3.1-2.5 7-2.5s7 1.1 7 2.5-3.1 2.5-7 2.5S5 7.4 5 6zM5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5",
+  chat: "M4.5 5.5h15v10H11l-4.5 4v-4h-2z",
+  search: "M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15 15l5 5",
+  sound: "M4.5 9.5h3.5l4.5-4v13l-4.5-4H4.5zM16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11",
+  video: "M3.5 6.5h12v11h-12zM15.5 10.5l5-3v9l-5-3",
+  globe: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM3.5 12h17M12 3.5c-2.5 2.5-3.5 5.5-3.5 8.5s1 6 3.5 8.5M12 3.5c2.5 2.5 3.5 5.5 3.5 8.5s-1 6-3.5 8.5",
+  gear: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8",
+};
+export const WORKFLOW_COLORS = ["gray", "red", "orange", "amber", "green", "teal", "blue", "indigo", "violet", "pink"];
+
+/** A workflow's icon tile from its optional `icon` and `iconColor`. */
+export function workflowIcon(wf, cls = "") {
+  const want = (v) => (typeof v === "string" ? v.trim().toLowerCase() : "");
+  const name = Object.hasOwn(WORKFLOW_ICONS, want(wf?.icon)) ? want(wf.icon) : "workflow";
+  const color = WORKFLOW_COLORS.includes(want(wf?.iconColor)) ? want(wf.iconColor) : "gray";
+  return h(
+    "span",
+    { class: "wf-icon c-" + color + (cls ? " " + cls : ""), "aria-hidden": "true" },
+    s("svg", { viewBox: "0 0 24 24", class: "i" }, s("path", { d: WORKFLOW_ICONS[name] })),
+  );
+}
+
+/** A workflow's authored categories: trimmed, spaces collapsed, first spelling kept. */
+export function categoriesOf(wf) {
+  const seen = new Map();
+  for (const c of Array.isArray(wf?.categories) ? wf.categories : []) {
+    if (typeof c !== "string") continue;
+    const name = c.trim().replace(/\s+/g, " ");
+    if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), name);
+  }
+  return [...seen.values()];
+}
+
+/** Only an explicit `internal: true` sets a workflow apart from the library. */
+export const isInternal = (wf) => wf?.internal === true;
+
+/** The browse filter for workflows with no category. */
+export const OTHER = "~other";
+
+/**
+ * What the Workflows page lists. Every workflow is a library entry, whether
+ * or not another workflow calls it, except those their authors marked
+ * internal. The library is one list, each workflow once; a category or a
+ * search narrows it. A workflow in several categories is found under each.
+ */
+export function browseWorkflows(entries, { category = null, query = "" } = {}) {
+  const key = (t) => t.toLowerCase();
+  const byTitle = (a, b) => (a.title ?? a.name ?? a.file).localeCompare(b.title ?? b.name ?? b.file);
+  const library = entries.filter((w) => !isInternal(w)).sort(byTitle);
+  const counts = new Map();
+  for (const w of library)
+    for (const c of categoriesOf(w)) {
+      const entry = counts.get(key(c)) ?? { name: c, count: 0 };
+      entry.count++;
+      counts.set(key(c), entry);
+    }
+  const categories = [...counts.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const other = library.filter((w) => !categoriesOf(w).length).length;
+  const active =
+    category === null ? null : category === OTHER ? (other && categories.length ? OTHER : null) : (counts.get(key(category))?.name ?? null);
+  const q = query.trim().toLowerCase();
+  const matches = (w) => !q || [w.title, w.name, w.file, w.summary, ...categoriesOf(w)].some((t) => typeof t === "string" && t.toLowerCase().includes(q));
+  const within = (w, c) => (c === OTHER ? !categoriesOf(w).length : categoriesOf(w).some((x) => key(x) === key(c)));
+  const shown = library.filter((w) => (active === null || within(w, active)) && matches(w));
+  return { categories, other: categories.length ? other : 0, active, items: shown, total: library.length, internal: entries.filter(isInternal).filter(matches).sort(byTitle) };
+}
 
 export const icon = (name, cls = "") =>
   s("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", class: "i " + cls }, s("path", { d: ICONS[name] }));
@@ -130,6 +215,24 @@ export function bytes(n) {
 // Short author text is plain text in which `backticks` mark code.
 export function plainCode(text) {
   return text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? h("code", { text: part }) : part)).filter((x) => x !== "");
+}
+
+/** One POSIX shell word: bare when it is plainly safe, otherwise single-quoted. */
+export function shellQuote(word) {
+  const text = String(word);
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : "'" + text.replaceAll("'", "'\\''") + "'";
+}
+
+/**
+ * A copyable `overmaind start` command for one start of a workflow. `target`
+ * is its discovery name or project-relative path. Each input gets an editable
+ * string placeholder, and the whole command is valid shell and valid JSON.
+ */
+export function startCommand(target, start) {
+  const words = ["overmaind", "start", shellQuote(target)];
+  if (start.name) words.push("--start", shellQuote(start.name));
+  if (start.inputs.length) words.push("--input", shellQuote(JSON.stringify(Object.fromEntries(start.inputs.map((i) => [i.name, "<" + i.name + ">"])))));
+  return words.join(" ");
 }
 
 /** A same-origin path the server scoped for this page, or null. */
