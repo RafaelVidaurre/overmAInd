@@ -843,6 +843,15 @@ function blockedText(kind) {
         : "The run could not advance automatically.";
 }
 
+/**
+ * Names the other checkout (git worktree) a run was started in. Runs of the
+ * checkout the viewer serves carry no tag.
+ */
+function checkoutTag(c) {
+  if (!c || c.current) return null;
+  return h("span", { class: "checkout-tag", title: "Started in " + c.folder + (c.branch ? " on branch " + c.branch : ""), text: c.branch ?? c.folder });
+}
+
 function runCard(r) {
   const sess = state.trees.get(r.id)?.session;
   const root = sess ? runIn(sess, sess.root) : null;
@@ -859,7 +868,7 @@ function runCard(r) {
     h(
       "span",
       { class: "rc-body" },
-      h("span", { class: "rc-top" }, h("b", { text: summaryName(r) })),
+      h("span", { class: "rc-top" }, h("b", { text: summaryName(r) }), checkoutTag(r.checkout)),
       // A named run's workflow leads the line that says where it is.
       whereText || summaryWorkflow(r) ? h("span", { class: "rc-where" }, summaryWorkflow(r) ? h("span", { class: "rc-wf", text: summaryWorkflow(r) + (whereText ? " › " : "") }) : null, whereText) : null,
       h("span", { class: "rc-now w-" + key }, dot(key), h("span", { text: w ? w.label + (w.detail && !w.many && (key === "waiting" || key === "processing") ? " · " + w.detail : "") : STATUS_LABEL[r.status] })),
@@ -884,6 +893,7 @@ function earlierRow(r) {
       { class: "row-link", href: "#/run/" + r.id },
       workflowIcon(entry, "sm"),
       h("span", { class: "row-title" }, h("span", { class: "row-name", text: summaryName(r) }), summaryWorkflow(r) ? h("span", { class: "run-wf", text: summaryWorkflow(r) }) : null),
+      checkoutTag(r.checkout),
       r.status === "finished" ? null : chip(r.status),
       h("span", { class: "row-meta" }, time(r.finished ?? r.updated)),
     ),
@@ -1589,6 +1599,7 @@ function renderRunHead(run, wf) {
         h("h1", { text: runName(run) }),
         !caller && runWorkflowNote(run) ? h("a", { class: "run-wf head-wf", href: workflowHref(run.workflow), title: "Open the definition of " + runWorkflowNote(run) }, workflowIcon(wf, "xs"), h("span", { text: runWorkflowNote(run) })) : null,
       ),
+      checkoutTag(state.session?.checkout),
       // Open work is described by the Now card; the header names only ends and problems.
       status === "active" || status === "waiting" ? null : chip(status),
       // The result link and the run's icons wrap together, never apart.

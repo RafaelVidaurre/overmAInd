@@ -10,6 +10,14 @@ export type RunStatus =
   | "cancelled"
   | "superseded";
 
+/** The checkout a run was started in, named when the repository has several. */
+export interface RunCheckoutDTO {
+  folder: string;
+  branch: string | null;
+  /** The checkout the viewer was started in. */
+  current: boolean;
+}
+
 export interface RunSummaryDTO {
   id: string;
   name?: string;
@@ -24,6 +32,7 @@ export interface RunSummaryDTO {
   runs: number;
   activeRuns: number;
   attachmentCount: number;
+  checkout?: RunCheckoutDTO;
 }
 
 export interface StepDTO {
@@ -126,6 +135,7 @@ export interface SessionDTO {
   blocked: "handoff" | "check" | "limit" | "other" | null;
   runs: RunDTO[];
   workflows: Record<string, WorkflowDTO>;
+  checkout?: RunCheckoutDTO;
 }
 
 // Workflow definitions discovered in the project. These come from the

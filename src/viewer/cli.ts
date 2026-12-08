@@ -9,8 +9,10 @@ const help = `overmaind viewer · watch this project's runs in a browser
 
 Serves a read-only, live view of the current project: its workflow
 definitions with steps, instructions, routes and loops, and its runs with
-current and previous visits and nested or parallel child runs. It never
-changes run state or workflow files, and browsing workflows needs no run.
+current and previous visits and nested or parallel child runs. Runs
+started in the repository's other git worktrees are listed too, tagged with
+their branch. It never changes run state or workflow files, and browsing
+workflows needs no run.
 
   --project DIR       Choose the project (default: nearest .overmaind or .git)
   --port N            Port to listen on (default 4317, 0 picks a free port)
@@ -49,7 +51,7 @@ async function main() {
   const project = projectRoot(values.project);
   const viewer = startViewer({
     project,
-    database: stateDatabase(project),
+    databaseFor: stateDatabase,
     host,
     port,
     allowHosts: values["allow-host"],

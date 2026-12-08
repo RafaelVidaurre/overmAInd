@@ -7,12 +7,14 @@ import { digest, type Run, type Session, type Visit, type Workflow } from "../mo
 import type {
   RunDTO,
   RunStatus,
+  RunCheckoutDTO,
   RunSummaryDTO,
   SessionDTO,
   VisitDTO,
   WorkflowDTO,
 } from "./dto.js";
 import { workflowDTO } from "./layout.js";
+import { type Checkout, checkouts } from "./checkouts.js";
 
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LIST_LIMIT = 200;
@@ -319,5 +321,118 @@ export class RunReader {
   close() {
     this.db?.close();
     this.db = undefined;
+  }
+}
+
+const named = (checkout: Checkout): RunCheckoutDTO => ({
+  folder: checkout.folder,
+  branch: checkout.branch,
+  current: checkout.current,
+});
+
+/**
+ * The runs of every checkout of the project's repository. A run belongs to
+ * the checkout that started it, so each worktree has its own database; this
+ * reads each one read-only and lists them together, each run naming its
+ * checkout. Checkouts are looked up again every few seconds, so a new
+ * worktree's runs appear and a removed one's disappear without a restart.
+ */
+export class ProjectRuns {
+  private readers = new Map<string, { checkout: Checkout; reader: RunReader }>();
+  private checked = -Infinity;
+
+  constructor(
+    private readonly project: string,
+    private readonly databaseFor: (checkout: string) => string,
+    private readonly find: (project: string) => Checkout[] = checkouts,
+    private readonly refreshMs = 5000,
+  ) {}
+
+  private all() {
+    const now = performance.now();
+    if (now - this.checked >= this.refreshMs) {
+      this.checked = now;
+      const found = this.find(this.project);
+      const keep = new Set(found.map((c) => c.path));
+      for (const [path, entry] of this.readers)
+        if (!keep.has(path)) {
+          entry.reader.close();
+          this.readers.delete(path);
+        }
+      const next = new Map<string, { checkout: Checkout; reader: RunReader }>();
+      for (const checkout of found) {
+        const known = this.readers.get(checkout.path);
+        next.set(checkout.path, { checkout, reader: known?.reader ?? new RunReader(this.databaseFor(checkout.path), checkout.path) });
+      }
+      this.readers = next;
+    }
+    return [...this.readers.values()];
+  }
+
+  /** Changes when any checkout's runs change, or a checkout comes or goes. */
+  version(): string {
+    return this.all()
+      .map(({ checkout, reader }) => {
+        try {
+          return checkout.path + "=" + reader.version();
+        } catch (error) {
+          if (checkout.current) throw error;
+          return checkout.path + "=unreadable";
+        }
+      })
+      .join("|");
+  }
+
+  list(): RunSummaryDTO[] {
+    const all = this.all();
+    // One checkout needs no label: the page reads as it always has.
+    const label = all.length > 1;
+    const runs: RunSummaryDTO[] = [];
+    for (const { checkout, reader } of all) {
+      let listed: RunSummaryDTO[];
+      try {
+        listed = reader.list();
+      } catch (error) {
+        // Another checkout's unreadable storage never hides this one's runs.
+        if (checkout.current) throw error;
+        continue;
+      }
+      for (const run of listed) runs.push(label ? { ...run, checkout: named(checkout) } : run);
+    }
+    runs.sort((a, b) => Number(a.finished !== null) - Number(b.finished !== null) || (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0));
+    return runs.slice(0, LIST_LIMIT);
+  }
+
+  private first<T>(read: (reader: RunReader, checkout: Checkout, several: boolean) => T | undefined): T | undefined {
+    const all = this.all();
+    for (const { checkout, reader } of all) {
+      try {
+        const found = read(reader, checkout, all.length > 1);
+        if (found !== undefined) return found;
+      } catch (error) {
+        if (checkout.current) throw error;
+      }
+    }
+    return undefined;
+  }
+
+  session(id: string): SessionDTO | undefined {
+    return this.first((reader, checkout, several) => {
+      const found = reader.session(id);
+      return found && several ? { ...found, checkout: named(checkout) } : found;
+    });
+  }
+
+  attachments(id: string, n: number) {
+    return this.first((reader) => reader.attachments(id, n));
+  }
+
+  content(id: string, n: number, resultId: string, slot: number | "thumbnail", head: boolean, range?: string) {
+    return this.first((reader) => reader.content(id, n, resultId, slot, head, range));
+  }
+
+  close() {
+    for (const { reader } of this.readers.values()) reader.close();
+    this.readers.clear();
   }
 }

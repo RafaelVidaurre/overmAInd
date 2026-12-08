@@ -244,6 +244,8 @@ Open a workflow to explore its diagram before starting a run. Steps a run takes 
 
 Open a run to see its current work, the route it took, and recent history. Routes the run took keep their labels, and a step's outcomes say which the run took. Called runs use the name the author gave the call. Select a thumbnail to open the result attached to that visit. Earlier attempts, execution details, and other attachments are available from the visit.
 
+Runs are stored per checkout, and one viewer shows the runs of every git worktree of its project's repository. A run started in another worktree is tagged with that worktree's branch, and its page draws the workflow as that run recorded it. Workflows and Reusable steps come from the viewer's own checkout. Worktrees added or removed while the viewer runs appear or drop out within seconds.
+
 The viewer follows changes to workflow Markdown and local run state while agents work. Browsing is read-only. See `overmaind viewer --help` for binding and reverse-proxy options.
 
 ## Agent skills

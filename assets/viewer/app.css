@@ -163,6 +163,8 @@ code { font-family: var(--mono); font-size: .9em; }
 .chip.finished { background: var(--finished-soft); color: var(--finished); }
 .chip.cancelled::before, .chip.superseded::before { background: var(--faint); }
 .chip.superseded { text-decoration: line-through; }
+/* The branch of another checkout a run belongs to: a label, not a state. */
+.checkout-tag { flex: 0 1 auto; min-width: 0; max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 7px; border: 1px solid var(--line); border-radius: 6px; font: 500 11.5px/18px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
 .chip.link:hover { filter: brightness(.97); text-decoration: underline; }
 /* Open-work states. Each sets a colour, a text colour and a tint; dots are
    solid where something holds or needs the step, hollow where nothing does.

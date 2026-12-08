@@ -8,7 +8,7 @@ import { isIP } from "node:net";
 import { basename } from "node:path";
 import { Problem } from "../model.js";
 import { WorkflowCatalog } from "./catalog.js";
-import { RunReader } from "./reader.js";
+import { ProjectRuns } from "./reader.js";
 
 const ASSETS = new URL("../../assets/viewer/", import.meta.url);
 const TYPES: Record<string, string> = {
@@ -43,7 +43,8 @@ export const isLoopback = (host: string) =>
 
 export interface ViewerOptions {
   project: string;
-  database: string;
+  /** The run database of a checkout of the project's repository. */
+  databaseFor: (checkout: string) => string;
   host: string;
   port: number;
   allowHosts?: string[];
@@ -57,7 +58,7 @@ function hostname(header: string | undefined) {
 }
 
 export function startViewer(options: ViewerOptions) {
-  const reader = new RunReader(options.database, options.project);
+  const reader = new ProjectRuns(options.project, options.databaseFor);
   const catalog = new WorkflowCatalog(options.project);
   const assets = new Map<string, Buffer>();
   for (const name of Object.keys(TYPES))
