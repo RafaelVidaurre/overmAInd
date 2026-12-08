@@ -9,6 +9,10 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.12.0
+
+Install the matching CLI and skills, then restart the viewer. Run storage remains format 3, and nothing is migrated. The viewer now lists the runs of every git worktree of its project's repository, each tagged with its worktree's branch; it reads their run databases read-only. A run of another worktree opens with the workflow it recorded. Rolling back to 0.11.0 only hides those runs again.
+
 ## Upgrading to 0.11.0
 
 Install the matching CLI and skills, then restart the viewer. Run storage remains format 3.
