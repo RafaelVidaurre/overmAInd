@@ -11,7 +11,7 @@ Storage format numbers cover the SQL tables and the session JSON. Increment the 
 
 ## Upgrading to 0.14.1
 
-Install the matching CLI and skills. Nothing else changes: storage, claims and runs are as in 0.14.0. A review kind's `decide` arguments that start with `./` or `../` now resolve against the manifest's folder instead of the project root; such a path must stay inside the project. A manifest that relied on 0.14.0 resolving `./` from the project root should name the path without `./` or relative to the manifest. 0.14.0 runs manifest-relative commands from the project root, so a tool that ships them needs 0.14.1.
+Install the matching CLI and skills. Storage, claims and runs are as in 0.14.0. `wait --review` now also prints the items it asks about with their IDs, for agents that relay a review. A review kind's `decide` arguments that start with `./` or `../` now resolve against the manifest's folder instead of the project root; such a path must stay inside the project. A manifest that relied on 0.14.0 resolving `./` from the project root should name the path without `./` or relative to the manifest. 0.14.0 runs manifest-relative commands from the project root, so a tool that ships them needs 0.14.1.
 
 ## Upgrading to 0.14.0
 

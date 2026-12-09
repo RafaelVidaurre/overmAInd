@@ -690,8 +690,14 @@ function main() {
                     (run.visits.indexOf(prior) + 1),
                 };
               if (cmd === "wait") {
+                // Agents relaying a review elsewhere need each item's id.
+                const items = reviewKind
+                  ? reviewItems(db.db, [...(prior.publications ?? []), ...(reference ? [reference] : [])]).map(
+                      ({ id, label, title, record, slot }) => ({ id, label, title, record, slot }),
+                    )
+                  : [];
                 requireThat(
-                  !reviewKind || reviewItems(db.db, [...(prior.publications ?? []), ...(reference ? [reference] : [])]).length,
+                  !reviewKind || items.length,
                   "Publish the items to review on this visit with --publication first.",
                 );
                 waitFor(
@@ -707,6 +713,7 @@ function main() {
                 return {
                   response: acquire(session, { claim: key }),
                   publication: published(),
+                  review: reviewKind ? { kind: values.review!, items } : undefined,
                 };
               }
               const fresh = report(
@@ -754,6 +761,8 @@ function main() {
           } else result = submitted.right.response;
           if (Either.isRight(submitted) && submitted.right.publication)
             result = { ...result, publication: submitted.right.publication };
+          if (Either.isRight(submitted) && submitted.right.review)
+            result = { ...result, review: submitted.right.review };
         } else if (cmd === "answer") {
           // The viewer marks the answers people give in it; any other caller
           // passes on an answer given elsewhere and says where.

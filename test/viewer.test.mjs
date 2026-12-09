@@ -522,12 +522,15 @@ console.log(JSON.stringify({ outcome: ok ? "accepted" : "revise", result: { sent
   const wait = ["wait", work.run, work.visit, "--claim=" + work.claim, "--reason", "Review the model sheet"];
   await assert.rejects(cli(...wait, "--review", "studio/nope"), /No enabled extension offers/);
   await assert.rejects(cli(...wait, "--review", "studio/sheet"), (e) => /Publish the items/.test(e.stdout));
-  await cli(...wait, "--review", "studio/sheet", "--publication", receipt, "--relation", "made");
+  const asking = await cli(...wait, "--review", "studio/sheet", "--publication", receipt, "--relation", "made");
+  assert.equal(asking.review.kind, "studio/sheet");
+  assert.deepEqual(asking.review.items.map((i) => [i.label, i.record, i.slot]), [["Front", "sheet/4", "front"], ["Side", "sheet/4", "side"]]);
 
   const base = await viewer();
   const { review, asked } = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0].decision;
   assert.equal(review.label, "Sheet review");
   assert.deepEqual(review.items.map((i) => i.label), ["Front", "Side"]);
+  assert.deepEqual(review.items.map((i) => i.id), asking.review.items.map((i) => i.id));
   assert.ok(review.items.every((i) => i.preview && i.preview === i.url));
   assert.equal((await fetch(new URL(review.items[0].preview, base))).headers.get("content-type"), "image/png");
   const token = /name="overmaind-token" content="([^"]+)"/.exec(await (await fetch(base)).text())[1];

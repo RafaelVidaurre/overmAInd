@@ -124,7 +124,7 @@ overmaind wait RUN VISIT --claim KEY --reason "Review the concept" --question @b
   --publication RECEIPT --relation made --review jam/catalog
 ```
 
-Each published file on the visit is an item, except files whose role is `preview` or `note`; a model's `preview` still stands for the model. The person picks a verdict for every item, may comment on each, and may add overall words. The viewer passes the answer to the CLI, which runs the `decide` command in the project the way it runs a named check: no shell, ten-second limit, run and visit IDs in `OVERMAIND_RUN_ID` and `OVERMAIND_VISIT_ID`. It receives one JSON object on stdin:
+The command prints the items it asks about under `review.items`, each with its `id`, `label`, `title`, `record` and `slot`; an agent relaying the review uses those IDs. Each published file on the visit is an item, except files whose role is `preview` or `note`; a model's `preview` still stands for the model. The person picks a verdict for every item, may comment on each, and may add overall words. The viewer passes the answer to the CLI, which runs the `decide` command in the project the way it runs a named check: no shell, ten-second limit, run and visit IDs in `OVERMAIND_RUN_ID` and `OVERMAIND_VISIT_ID`. It receives one JSON object on stdin:
 
 ```json
 {
