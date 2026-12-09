@@ -109,25 +109,20 @@ function reviewDTO(db: DatabaseSync, project: string, run: Run, n: number, visit
     kind = undefined;
   }
   if (!kind) return { kind: kindId, label: kindId, unavailable: true, verdicts: [], items: [] };
-  const items = reviewItems(db, visit.publications ?? []);
+  const items = reviewItems(db, visit.publications ?? [], kind.items);
   const content = (item: ReviewItem, index: number) => "/api/runs/" + run.id + "/visits/" + n + "/attachments/" + item.publication + "/" + index + "/content";
   return {
     kind: kindId,
     label: kind.label,
     verdicts: kind.verdicts,
     items: items.map((item) => {
-      // A model is judged by its still when the tool supplied one.
-      const preview = item.mediaType.startsWith("image/")
-        ? item.index
-        : publicationMetadata(db, (visit.publications ?? []).find((r) => publicId(r.receipt) === item.publication)!.receipt)?.artifacts.findIndex((a) => a.role === "preview" && a.mediaType.startsWith("image/"));
-      return {
-        id: item.id,
-        label: clip(item.label, 120),
-        title: clip(item.title, 160),
-        mediaType: item.mediaType,
-        url: content(item, item.index),
-        ...(preview !== undefined && preview >= 0 && { preview: content(item, preview) }),
-      };
+      const still = publicationMetadata(db, (visit.publications ?? []).find((r) => publicId(r.receipt) === item.publication)!.receipt)?.artifacts.findIndex((a) => a.role === "preview" && a.mediaType.startsWith("image/"));
+      const views = item.views.map((v) => {
+        // A picture is its own still; a model or clip uses the tool's still when it supplied one.
+        const preview = v.mediaType.startsWith("image/") ? v.index : still;
+        return { label: clip(v.label, 120), mediaType: v.mediaType, url: content(item, v.index), ...(preview !== undefined && preview >= 0 && { preview: content(item, preview) }) };
+      });
+      return { id: item.id, title: clip(item.title, 160), ...views[0], label: clip(item.label, 120), ...(views.length > 1 && { views }) };
     }),
   };
 }
@@ -165,7 +160,8 @@ function answerReviewDTO(db: DatabaseSync, project: string, visit: Visit) {
   try {
     verdicts = registry(project).reviews.get(review.kind)?.verdicts ?? [];
   } catch {}
-  const items = new Map(reviewItems(db, visit.publications ?? []).map((i) => [i.id, i]));
+  // Answers name items by file or by publication, whichever the kind judged when it was answered.
+  const items = new Map([...reviewItems(db, visit.publications ?? []), ...reviewItems(db, visit.publications ?? [], "publications")].map((i) => [i.id, i]));
   return {
     kind: review.kind,
     items: review.items.map((j) => ({

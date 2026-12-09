@@ -706,8 +706,9 @@ function main() {
               if (cmd === "wait") {
                 // Agents relaying a review elsewhere need each item's id.
                 const items = reviewKind
-                  ? reviewItems(db.db, [...(prior.publications ?? []), ...(reference ? [reference] : [])]).map(
-                      ({ id, label, title, record, slot }) => ({ id, label, title, record, slot }),
+                  ? reviewItems(db.db, [...(prior.publications ?? []), ...(reference ? [reference] : [])], reviewKind.items).map(
+                      ({ id, label, title, record, slot, views }) =>
+                        reviewKind.items === "publications" ? { id, label, title, record, slot: null, views: views.map((v) => v.label) } : { id, label, title, record, slot },
                     )
                   : [];
                 requireThat(
@@ -797,13 +798,13 @@ function main() {
             const items = yield* attempt(() => {
               requireThat(kindId, "This step asks for one answer; use --outcome.");
               requireThat(kind, "The extension that offers " + kindId + " is not enabled here.");
-              return judgements(reviewItems(db.db, prior.publications ?? []), kind!, json(values.verdicts, null));
+              return judgements(reviewItems(db.db, prior.publications ?? [], kind!.items), kind!, json(values.verdicts, null));
             });
             const review = { kind: kindId!, items };
             if (asking && (!values.asked || values.asked === asking.since)) {
               const run = Object.values(session.runs).find((r) => r.visits.includes(prior))!;
               const step = session.definitions[run.file].steps.find((x) => x.id === prior.step)!;
-              const listed = reviewItems(db.db, prior.publications ?? []);
+              const listed = reviewItems(db.db, prior.publications ?? [], kind!.items);
               const decided = yield* (yield* Checks).execute(
                 kind!.decide,
                 {
@@ -817,7 +818,13 @@ function main() {
                   // Where the person gave this answer, so the tool can record who decided.
                   answeredIn: via,
                   relay: via === "relay" ? values.relay ?? null : null,
-                  items: listed.map((item, i) => ({ id: item.id, record: item.record, type: item.type, title: item.title, slot: item.slot, role: item.role, label: item.label, verdict: items[i].verdict, comment: items[i].comment ?? null })),
+                  // An item that is a whole publication names no one slot; its views list every file judged with it.
+                  items: listed.map((item, i) => ({
+                    id: item.id, record: item.record, type: item.type, title: item.title,
+                    slot: kind!.items === "publications" ? null : item.slot, role: kind!.items === "publications" ? null : item.role, label: item.label,
+                    ...(kind!.items === "publications" && { views: item.views.map(({ slot, role, label }) => ({ slot, role, label })) }),
+                    verdict: items[i].verdict, comment: items[i].comment ?? null,
+                  })),
                 },
                 step.outcomes,
                 { run: run.id, visit: prior.id },

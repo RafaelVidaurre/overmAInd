@@ -115,7 +115,8 @@ export interface VisitDTO {
       label: string;
       unavailable?: true;
       verdicts: { name: string; label: string; note?: string }[];
-      items: { id: string; label: string; title: string; mediaType: string; url: string; preview?: string }[];
+      /** An item judged with several files lists each as a view; the item's own fields are its first view's. */
+      items: { id: string; label: string; title: string; mediaType: string; url: string; preview?: string; views?: { label: string; mediaType: string; url: string; preview?: string }[] }[];
     };
   };
   /** A person's recorded answer. */

@@ -170,6 +170,8 @@ export interface ReviewKind {
   verdicts: { name: string; label: string; note?: string }[];
   /** Run in the project with the person's judgements; reports the step's outcome. */
   decide: string[];
+  /** What one verdict covers: each published file, or each publication with its files as views of one item. */
+  items: "files" | "publications";
 }
 
 export const REVIEWS = "reviews/v1";
@@ -204,7 +206,11 @@ export function reviewKind(name: string, def: unknown, root: string, manifest: s
     requireThat(isWithin(root, path), "The decide command of " + name + " names a file outside the project.");
     return path;
   });
-  return { label: shortText(def.label, "label", 80), verdicts: list, decide: command };
+  requireThat(
+    def.items === undefined || def.items === "files" || def.items === "publications",
+    "The items of " + name + " are files or publications.",
+  );
+  return { label: shortText(def.label, "label", 80), verdicts: list, decide: command, items: def.items === "publications" ? "publications" : "files" };
 }
 
 export function registry(root: string) {

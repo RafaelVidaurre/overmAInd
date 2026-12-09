@@ -1005,7 +1005,7 @@ export function createVisits(ctx) {
     if (r.unavailable)
       return h("p", { class: "dec-error" }, "This step asks for a ", h("b", { text: r.kind }), " review, but no enabled extension offers it here. Enable the extension, or tell ", visit.owner ? h("b", { text: visit.owner }) : "the agent working on this run", " what you decide.");
     const key = run.id + "/" + visit.n + "@" + d.asked;
-    const draft = drafts.get(key) ?? { verdicts: {}, comments: {}, words: "", state: "idle", error: null, at: 0, mode: localStorage.getItem("overmaind.review.mode") === "grid" ? "grid" : "one", focus: null };
+    const draft = drafts.get(key) ?? { verdicts: {}, comments: {}, words: "", state: "idle", error: null, at: 0, view: {}, mode: localStorage.getItem("overmaind.review.mode") === "grid" ? "grid" : "one", focus: null };
     drafts.set(key, draft);
     const items = r.items;
     const n = items.length;
@@ -1018,6 +1018,13 @@ export function createVisits(ctx) {
     const numbered = items.every((it, i) => it.label === String(i + 1));
     const nameOf = (i) => (numbered ? "Item " + items[i].label : items[i].label);
     const keysHint = r.verdicts.length > 1 ? "1–" + r.verdicts.length : "1";
+    // An item judged as a whole shows its files as views; the arrows walk every view of every item.
+    const viewsOf = (item) => item.views ?? [item];
+    const viewAt = (i) => Math.min(draft.view[items[i].id] ?? 0, viewsOf(items[i]).length - 1);
+    const shown = (i) => viewsOf(items[i])[viewAt(i)];
+    const total = items.reduce((t, it) => t + viewsOf(it).length, 0);
+    const anyViews = items.some((it) => viewsOf(it).length > 1);
+    const viewBadge = (item) => (viewsOf(item).length > 1 ? h("span", { class: "rv-count", text: viewsOf(item).length + " views" }) : null);
 
     /** What an item looks like in a small space: its picture, or a sign for its kind. */
     const thumbOf = (item, place) => {
@@ -1029,7 +1036,7 @@ export function createVisits(ctx) {
       return h("span", { class: "rv-glyph" }, icon(k === "audio" ? "sound" : k === "model" ? "cube" : "doc"), place === "strip" ? h("small", { text: item.label }) : null);
     };
 
-    /** The item drawn large: a picture to zoom, a model to turn, a sound to play. */
+    /** A view drawn large: a picture to zoom, a model to turn, a sound or clip to play. */
     const stageOf = (item, i) => {
       const k = kindOf(item);
       if (k === "image")
@@ -1052,13 +1059,29 @@ export function createVisits(ctx) {
       // Judging by key moves on to the next item still waiting for a verdict.
       if (advance && draft.verdicts[id]) {
         const next = [...items.keys()].map((j) => (i + 1 + j) % n).find((j) => !draft.verdicts[items[j].id]);
-        if (next !== undefined) draft.at = next;
+        if (next !== undefined && next !== i) {
+          draft.at = next;
+          draft.view[items[next].id] = 0;
+        }
       }
       paint();
     };
     const go = (i) => {
       draft.at = (i + n) % n;
+      draft.view[items[draft.at].id] = 0;
       paint();
+    };
+    const showView = (i, v) => {
+      draft.at = i;
+      draft.view[items[i].id] = v;
+      paint();
+    };
+    /** One view on or back, moving to the next or previous item past either end. */
+    const step = (d) => {
+      const v = viewAt(draft.at) + d;
+      if (v >= 0 && v < viewsOf(items[draft.at]).length) return showView(draft.at, v);
+      const i = (draft.at + d + n) % n;
+      showView(i, d > 0 ? 0 : viewsOf(items[i]).length - 1);
     };
 
     const verdictButtons = (i, cls) =>
@@ -1082,8 +1105,9 @@ export function createVisits(ctx) {
 
     // ---- one by one: stage, panel, strip ----
     const stage = h("div", { class: "rv-stage" });
-    const prev = h("button", { type: "button", class: "rv-step prev", "aria-label": "Previous item (←)", title: "Previous (←)", onclick: () => go(draft.at - 1) }, icon("back"));
-    const next = h("button", { type: "button", class: "rv-step next", "aria-label": "Next item (→)", title: "Next (→)", onclick: () => go(draft.at + 1) }, icon("next"));
+    const prev = h("button", { type: "button", class: "rv-step prev", "aria-label": "Previous (←)", title: "Previous (←)", onclick: () => step(-1) }, icon("back"));
+    const next = h("button", { type: "button", class: "rv-step next", "aria-label": "Next (→)", title: "Next (→)", onclick: () => step(1) }, icon("next"));
+    const viewRow = h("ol", { class: "rv-views", "aria-label": "Views" });
     const full = h("button", { type: "button", class: "rv-full-btn", "aria-label": "Full screen (F)", title: "Full screen (F)", onclick: () => openFull(draft.at) }, icon("expand"));
     const counter = h("span", { class: "rv-counter" });
     const name = h("h4", { class: "rv-name" });
@@ -1105,14 +1129,14 @@ export function createVisits(ctx) {
         h(
           "li",
           {},
-          h("button", { type: "button", class: "rv-thumb k-" + kindOf(item), "aria-label": item.label, title: item.label, onclick: () => go(i) }, thumbOf(item, "strip"), h("span", { class: "rv-num", text: String(i + 1) }), h("span", { class: "rv-mark" })),
+          h("button", { type: "button", class: "rv-thumb k-" + kindOf(item), "aria-label": item.label, title: item.label, onclick: () => go(i) }, thumbOf(item, "strip"), h("span", { class: "rv-num", text: String(i + 1) }), viewBadge(item), h("span", { class: "rv-mark" })),
         ),
       ),
     );
     const one = h(
       "div",
       { class: "rv-one" },
-      h("div", { class: "rv-view" }, stage, n > 1 ? prev : null, n > 1 ? next : null, full),
+      h("div", { class: "rv-view" }, stage, total > 1 ? prev : null, total > 1 ? next : null, full, anyViews ? viewRow : null),
       h(
         "div",
         { class: "rv-panel" },
@@ -1121,7 +1145,7 @@ export function createVisits(ctx) {
         panelVerdicts,
         h("label", { class: "rv-label", for: comment.id }, "Comment", h("span", { class: "hint", text: "optional" })),
         comment,
-        n > 1 ? h("p", { class: "hint rv-keys" }, h("kbd", { text: "←" }), " ", h("kbd", { text: "→" }), " move · ", h("kbd", { text: keysHint }), " judge and go on", items.some((it) => kindOf(it) === "image" || kindOf(it) === "video") ? [" · ", h("kbd", { text: "F" }), " full screen"] : null) : null,
+        total > 1 ? h("p", { class: "hint rv-keys" }, h("kbd", { text: "←" }), " ", h("kbd", { text: "→" }), anyViews ? " views · " : " move · ", h("kbd", { text: keysHint }), " judge and go on", items.some((it) => viewsOf(it).some((v) => kindOf(v) === "image" || kindOf(v) === "video")) ? [" · ", h("kbd", { text: "F" }), " full screen"] : null) : null,
       ),
       n > 1 ? strip : null,
     );
@@ -1136,7 +1160,7 @@ export function createVisits(ctx) {
           : kindOf(item) === "video"
             ? h("div", { class: "rv-cell-look video" }, clipFor({ url: item.url, poster: item.preview }, item.label, "grid"))
           : h("button", { type: "button", class: "rv-cell-look", "aria-label": kindOf(item) === "image" ? "Show " + item.label + " full screen" : "Open " + item.label + " one by one", onclick: () => (kindOf(item) === "image" ? openFull(i) : (setMode("one"), go(i))) }, thumbOf(item, "grid")),
-        h("div", { class: "rv-cell-head" }, numbered ? null : h("span", { class: "rv-num", text: String(i + 1) }), h("b", { text: nameOf(i) }), h("button", { type: "button", class: "linkish rv-cell-open", onclick: () => (setMode("one"), go(i)) }, "Comment")),
+        h("div", { class: "rv-cell-head" }, numbered ? null : h("span", { class: "rv-num", text: String(i + 1) }), h("b", { text: nameOf(i) }), viewBadge(item), h("button", { type: "button", class: "linkish rv-cell-open", onclick: () => (setMode("one"), go(i)) }, "Comment")),
         verdictButtons(i, "small"),
         h("p", { class: "hint rv-cell-note" }),
       ),
@@ -1231,14 +1255,23 @@ export function createVisits(ctx) {
       grid.hidden = !grid_;
       for (const b of modes.children) b.setAttribute("aria-checked", String(b.dataset.mode === (grid_ ? "grid" : "one")));
       if (!grid_) {
-        if (stage.dataset.at !== String(i) || !stage.firstChild) {
-          stage.dataset.at = String(i);
-          stage.replaceChildren(stageOf(item, i));
+        const views = viewsOf(item);
+        const v = viewAt(i);
+        const view = views[v];
+        if (stage.dataset.at !== i + ":" + v || !stage.firstChild) {
+          stage.dataset.at = i + ":" + v;
+          stage.replaceChildren(stageOf(view, i));
         }
-        full.hidden = kindOf(item) !== "image";
+        full.hidden = kindOf(view) !== "image";
+        if (viewRow.dataset.item !== item.id) {
+          viewRow.dataset.item = item.id;
+          viewRow.replaceChildren(...(views.length > 1 ? views.map((x, j) => h("li", {}, h("button", { type: "button", class: "rv-view-tab k-" + kindOf(x), title: x.label, onclick: () => showView(draft.at, j) }, h("span", { class: "rv-view-look" }, thumbOf(x, "view")), h("span", { class: "rv-view-label", text: x.label })))) : []));
+        }
+        viewRow.hidden = views.length < 2;
+        [...viewRow.querySelectorAll(".rv-view-tab")].forEach((b, j) => (b.classList.toggle("on", j === v), b.setAttribute("aria-current", String(j === v))));
         counter.textContent = n > 1 ? i + 1 + " of " + n : "";
         name.textContent = nameOf(i);
-        sub.textContent = item.title && item.title !== item.label ? item.title : "";
+        sub.textContent = views.length > 1 ? "View " + (v + 1) + " of " + views.length + " · " + view.label : item.title && item.title !== item.label ? item.title : "";
         for (const b of panelVerdicts.children) b.dataset.item = String(i);
         panelVerdicts.setAttribute("aria-label", "Verdict on " + item.label);
         if (comment.dataset.item !== item.id) {
@@ -1278,15 +1311,17 @@ export function createVisits(ctx) {
         "div",
         { class: "lightbox rv-full", role: "dialog", "aria-modal": "true", "aria-label": r.label, onclick: (e) => e.target === box && close() },
         h("div", { class: "rv-full-top" }, cap, shut),
-        h("div", { class: "rv-full-stage" }, n > 1 ? h("button", { type: "button", class: "rv-step prev", "aria-label": "Previous item (←)", onclick: () => go(draft.at - 1) }, icon("back")) : null, img, n > 1 ? h("button", { type: "button", class: "rv-step next", "aria-label": "Next item (→)", onclick: () => go(draft.at + 1) }, icon("next")) : null),
-        h("div", { class: "rv-full-foot" }, verdicts, h("span", { class: "hint", text: (n > 1 ? "← → move · " : "") + keysHint + " judge · Esc close" })),
+        h("div", { class: "rv-full-stage" }, total > 1 ? h("button", { type: "button", class: "rv-step prev", "aria-label": "Previous (←)", onclick: () => step(-1) }, icon("back")) : null, img, total > 1 ? h("button", { type: "button", class: "rv-step next", "aria-label": "Next (→)", onclick: () => step(1) }, icon("next")) : null),
+        h("div", { class: "rv-full-foot" }, verdicts, h("span", { class: "hint", text: (total > 1 ? "← → move · " : "") + keysHint + " judge · Esc close" })),
       );
       fullView = {
         close,
         paint() {
           const it = items[draft.at];
-          img.replaceChildren(kindOf(it) === "image" ? reviewImg("full", it.url, it.label) : thumbOf(it, "full"));
-          cap.replaceChildren(h("b", { text: nameOf(draft.at) }), h("span", { class: "hint", text: (n > 1 ? " · " + (draft.at + 1) + " of " + n : "") + " · " + progress.textContent }));
+          const view = shown(draft.at);
+          const many = viewsOf(it).length;
+          img.replaceChildren(kindOf(view) === "image" ? reviewImg("full", view.url, view.label) : thumbOf(view, "full"));
+          cap.replaceChildren(h("b", { text: nameOf(draft.at) }), h("span", { class: "hint", text: (many > 1 ? " · " + view.label + " (" + (viewAt(draft.at) + 1) + " of " + many + ")" : "") + (n > 1 ? " · item " + (draft.at + 1) + " of " + n : "") + " · " + progress.textContent }));
           for (const b of verdicts.children) {
             b.dataset.item = String(draft.at);
             const on = draft.verdicts[it.id] === b.dataset.verdict;
@@ -1314,10 +1349,10 @@ export function createVisits(ctx) {
           const box = form.getBoundingClientRect();
           if (box.bottom < 80 || box.top > innerHeight - 80) return false;
         }
-        if (e.key === "ArrowLeft" && n > 1) return go(draft.at - 1), true;
-        if (e.key === "ArrowRight" && n > 1) return go(draft.at + 1), true;
-        if ((e.key === "f" || e.key === "F") && !fullView && kindOf(items[draft.at]) === "image") return openFull(draft.at), true;
-        if ((e.key === "f" || e.key === "F") && !fullView && kindOf(items[draft.at]) === "video") return stage.querySelector("video")?.requestFullscreen?.(), true;
+        if (e.key === "ArrowLeft" && total > 1) return step(-1), true;
+        if (e.key === "ArrowRight" && total > 1) return step(1), true;
+        if ((e.key === "f" || e.key === "F") && !fullView && kindOf(shown(draft.at)) === "image") return openFull(draft.at), true;
+        if ((e.key === "f" || e.key === "F") && !fullView && kindOf(shown(draft.at)) === "video") return stage.querySelector("video")?.requestFullscreen?.(), true;
         const k = /^[1-9]$/.test(e.key) ? Number(e.key) - 1 : -1;
         if (k >= 0 && k < r.verdicts.length && !(draft.mode === "grid" && !fullView && n > 1)) return judge(draft.at, r.verdicts[k].name, true), true;
         return false;

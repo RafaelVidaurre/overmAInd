@@ -31,10 +31,16 @@ export interface ReviewItem {
   label: string;
   mediaType: string;
   index: number;
+  /** The files the person looks at to judge it: the item's own file, or every file of its publication. */
+  views: { slot: string; role: string; label: string; mediaType: string; index: number }[];
 }
 
-/** The items a review covers: each published file on the visit, once. The files a question shows only illustrate it. */
-export function reviewItems(db: DatabaseSync, refs: readonly PublicationRef[]): ReviewItem[] {
+/**
+ * The items a review covers: each published file on the visit, once, or each
+ * publication, judged once with its files as views. The files a question shows
+ * only illustrate it.
+ */
+export function reviewItems(db: DatabaseSync, refs: readonly PublicationRef[], per: ReviewKind["items"] = "files"): ReviewItem[] {
   const seen = new Set<string>();
   const items: ReviewItem[] = [];
   for (const { receipt, relation } of refs) {
@@ -43,10 +49,15 @@ export function reviewItems(db: DatabaseSync, refs: readonly PublicationRef[]): 
     const data = publicationMetadata(db, receipt);
     if (!data) continue;
     const publication = publicId(receipt);
-    data.artifacts.forEach((a, index) => {
-      if (SUPPORTING_ROLES.has(a.role)) return;
-      items.push({ id: publication.slice(0, 16) + ":" + a.slot, publication, record: data.record, type: data.type, title: data.title, slot: a.slot, role: a.role, label: a.label, mediaType: a.mediaType, index });
-    });
+    const views = data.artifacts
+      .map((a, index) => ({ slot: a.slot, role: a.role, label: a.label, mediaType: a.mediaType, index }))
+      .filter((v) => !SUPPORTING_ROLES.has(v.role));
+    if (per === "publications" && views.length) {
+      const [first] = views;
+      items.push({ id: publication.slice(0, 16), publication, record: data.record, type: data.type, title: data.title, slot: first.slot, role: first.role, label: data.title, mediaType: first.mediaType, index: first.index, views });
+    } else
+      for (const v of views)
+        items.push({ id: publication.slice(0, 16) + ":" + v.slot, publication, record: data.record, type: data.type, title: data.title, ...v, views: [v] });
   }
   return items;
 }
@@ -69,9 +80,11 @@ export function judgements(items: ReviewItem[], kind: ReviewKind, input: unknown
     given.set(j.id, { id: j.id, verdict: j.verdict as string, ...(comment && { comment }) });
   }
   requireThat(items.length > 0, "There is nothing published on this step to review.");
+  // Name each item by id, so a caller holding ids from before the items changed can correct them.
+  const listed = items.map((i) => i.id + " (" + i.label + ")").join(", ");
+  requireThat([...given.keys()].every((id) => items.some((i) => i.id === id)), "Judge only the items on this step: " + listed + ".");
   const missing = items.filter((i) => !given.has(i.id));
   requireThat(!missing.length, "Give a verdict for " + missing.map((i) => i.label).join(", ") + ".");
-  requireThat(given.size === items.length, "Judge only the items on this step.");
   return items.map((i) => given.get(i.id)!);
 }
 

@@ -642,6 +642,48 @@ test("video clips play in the viewer and can be judged in a review", async (t) =
   assert.deepEqual(review.items.map((i) => i.mediaType), ["video/mp4"]);
 });
 
+test("a kind that judges publications asks one verdict per change, with its files as views", async (t) => {
+  const { project, cli, viewer } = await fixture(t);
+  await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);
+  const { createHash } = await import("node:crypto");
+  await mkdir(join(project, "exports"));
+  const clip = (n) => { const b = Buffer.alloc(64 + n); b.writeUInt32BE(24, 0); b.write("ftypisom", 4); return b; };
+  const files = [["whole", "Whole screen"], ["river", "River"], ["gate", "Gate"]];
+  for (const [i, [slot]] of files.entries()) await writeFile(join(project, "exports", slot + ".mp4"), clip(i));
+  await writeFile(join(project, ".overmaind/extensions.json"), JSON.stringify({ version: 1, enabled: ["tool.json"], exportRoots: ["exports"] }));
+  await writeFile(join(project, "decide.mjs"), `import { readFileSync, writeFileSync } from "node:fs";
+writeFileSync("decided.json", readFileSync(0, "utf8"));
+console.log(JSON.stringify({ outcome: "accepted", result: {} }));`);
+  const tool = (items) => writeFile(join(project, "tool.json"), JSON.stringify({
+    version: 1, id: "studio", capabilities: {
+      "visit-results/v1": { types: { motion: { label: "Motion", presentations: ["video", "file"] } } },
+      "reviews/v1": { kinds: { change: { label: "Change review", items, decide: [process.execPath, "./decide.mjs"], verdicts: [{ name: "keep" }, { name: "redo" }] } } },
+    },
+  }));
+  await tool("rows");
+  await assert.rejects(cli("extensions", "list"), (e) => /files or publications/.test(e.stdout + e.message));
+  await tool("publications");
+  const artifacts = await Promise.all(files.map(async ([slot, label]) => ({ role: "clip", slot, label, file: "exports/" + slot + ".mp4", mediaType: "video/mp4", sha256: createHash("sha256").update(await readFile(join(project, "exports", slot + ".mp4"))).digest("hex") })));
+  await writeFile(join(project, "manifest.json"), JSON.stringify({ type: "studio/motion", record: "forge/3", title: "Forge motion", artifacts }));
+  const { receipt } = await cli("artifacts", "stage", "--manifest", "@manifest.json");
+  const work = await cli("start", "plan");
+  const asking = await cli("wait", work.run, work.visit, "--claim=" + work.claim, "--reason", "Watch the forge", "--review", "studio/change", "--publication", receipt, "--relation", "made");
+  assert.deepEqual(asking.review.items.map(({ label, slot, views }) => ({ label, slot, views })), [{ label: "Forge motion", slot: null, views: ["Whole screen", "River", "Gate"] }]);
+
+  const base = await viewer();
+  const { review } = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0].decision;
+  assert.equal(review.items.length, 1);
+  assert.deepEqual(review.items[0].views.map((v) => [v.label, v.mediaType]), files.map(([, label]) => [label, "video/mp4"]));
+  assert.equal(review.items[0].url, review.items[0].views[0].url);
+  const [id] = asking.review.items.map((i) => i.id);
+  await assert.rejects(cli("answer", work.run, work.visit, "--verdicts", JSON.stringify({ items: [{ id: id + ":whole", verdict: "keep" }] }), "--relay", "chat"), (e) => /Judge only the items on this step: [0-9a-f]+ \(Forge motion\)/.test(e.stdout + e.message));
+  await cli("answer", work.run, work.visit, "--verdicts", JSON.stringify({ items: [{ id, verdict: "redo", comment: "The river is too fast" }] }), "--relay", "chat");
+  const told = JSON.parse(await readFile(join(project, "decided.json"), "utf8"));
+  assert.deepEqual(told.items, [{ id, record: "forge/3", type: "studio/motion", title: "Forge motion", slot: null, role: null, label: "Forge motion", views: files.map(([slot, label]) => ({ slot, role: "clip", label })), verdict: "redo", comment: "The river is too fast" }]);
+  const answered = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0].answer;
+  assert.deepEqual(answered.review.items.map((i) => [i.label, i.verdict]), [["Forge motion", "redo"]]);
+});
+
 test("an extension's review: the person judges each item and the extension picks the outcome", async (t) => {
   const { project, cli, viewer } = await fixture(t);
   await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);
