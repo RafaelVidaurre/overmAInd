@@ -11,7 +11,7 @@ import {
   readFileSync,
 } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   acknowledgeEdit,
@@ -24,6 +24,7 @@ import {
 import { allowedToolUrl, registry, shortText } from "./extensions.js";
 import {
   attach,
+  prepareFigures,
   preparePublication,
   publicationRef,
   savePublication,
@@ -605,6 +606,19 @@ function main() {
           },
       );
     }
+    // Images a question shows are read and checked before the write begins.
+    const shown =
+      cmd === "wait" && question !== undefined
+        ? yield* Effect.tryPromise({
+            try: () =>
+              prepareFigures(
+                root,
+                question,
+                values.question!.startsWith("@") ? dirname(resolve(values.question!.slice(1))) : process.cwd(),
+              ),
+            catch: (e) => (e instanceof Problem ? e : new Problem("INVALID", String(e))),
+          })
+        : undefined;
     return yield* db.transaction(
       Effect.gen(function* () {
         if (cmd === "start") {
@@ -700,13 +714,17 @@ function main() {
                   !reviewKind || items.length,
                   "Publish the items to review on this visit with --publication first.",
                 );
+                if (shown?.prepared) {
+                  savePublication(db.db, shown.prepared);
+                  attach(prior, { receipt: shown.prepared.receipt, relation: "shown" });
+                }
                 waitFor(
                   session,
                   prior.id,
                   values.clear ? null : values.reason ?? "",
                   action && { url: action.url!, label: action.label },
                   values.processing ? "processing" : values.approval || question || reviewKind ? "approval" : undefined,
-                  question,
+                  shown?.markdown ?? question,
                   reviewKind && values.review,
                 );
                 attach(prior, reference);

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resolve as resolvePath } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
   allowedToolUrl,
@@ -319,4 +320,75 @@ export function collectPublications(db: DatabaseSync) {
   db.exec(
     "DELETE FROM publication_blobs WHERE sha256 NOT IN (SELECT sha256 FROM publication_files)",
   );
+}
+
+/** The built-in result type for images shown with a question; no extension is needed. */
+export const FIGURE_TYPE = "overmaind/figure";
+const FIGURE_LIMIT = 16;
+const EXTERNAL = /^([a-z][a-z0-9+.-]*:|\/\/|#)/i;
+
+/**
+ * Publish the local images a question's Markdown shows, so the person sees
+ * them where they decide. Each `![alt](path)` naming a PNG, JPEG or WebP file
+ * in the project becomes `![alt](figure:fN)`; the images are one publication.
+ * Paths are relative to `base`, the folder of the question file.
+ */
+export async function prepareFigures(root: string, markdown: string, base: string) {
+  const { unified } = await import("unified");
+  const { default: remarkParse } = await import("remark-parse");
+  const { default: remarkGfm } = await import("remark-gfm");
+  type Node = { type: string; url?: string; alt?: string | null; children?: Node[]; position?: { start: { offset?: number }; end: { offset?: number } } };
+  const tree = unified().use(remarkParse).use(remarkGfm).parse(markdown) as Node;
+  const found: { start: number; end: number; alt: string; path: string }[] = [];
+  const walk = (node: Node) => {
+    node.children?.forEach(walk);
+    if (node.type !== "image" || !node.url || EXTERNAL.test(node.url) || node.position?.start.offset === undefined) return;
+    let path: string;
+    try {
+      path = resolvePath(base, decodeURI(node.url));
+    } catch {
+      return;
+    }
+    found.push({ start: node.position.start.offset, end: node.position.end.offset!, alt: node.alt ?? "", path });
+  };
+  walk(tree);
+  if (!found.length) return { markdown };
+  const slots = new Map<string, string>();
+  const artifacts: Artifact[] = [];
+  const blobs = new Map<string, Buffer>();
+  let total = 0;
+  for (const image of found) {
+    if (slots.has(image.path)) continue;
+    requireThat(slots.size < FIGURE_LIMIT, "A question can show at most " + FIGURE_LIMIT + " images.");
+    requireThat(isWithin(root, image.path), "The question shows an image outside the project: " + image.path);
+    const bytes = readContained(root, image.path, Math.min(maximumFile, maximumTotal - total));
+    total += bytes.length;
+    const declared =
+      bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ? "image/png"
+      : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 ? "image/jpeg"
+      : bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP" ? "image/webp"
+      : undefined;
+    requireThat(declared, "The question shows a file that is not a PNG, JPEG or WebP image: " + image.path);
+    const mediaType = await publicMediaType(declared, bytes, ["image"]);
+    requireThat(mediaType === declared, "The question shows an image too large to display: " + image.path);
+    const slot = "f" + (slots.size + 1);
+    slots.set(image.path, slot);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const name = image.path.split(/[\\/]/).pop()!;
+    artifacts.push({ slot, role: "figure", label: shortText(image.alt.trim() || name, "label"), sha256, size: bytes.length, mediaType });
+    blobs.set(sha256, bytes);
+  }
+  const record = "figures/" + digest({ artifacts }).slice(0, 32);
+  const body: Publication = { type: FIGURE_TYPE, record, title: "Images in the question", label: "Figure", artifacts };
+  const receipt = digest(body);
+  // A question asked again shows new images, so each reference names its publication.
+  const owner = publicId(receipt).slice(0, 16);
+  let out = markdown;
+  for (const image of [...found].sort((a, b) => b.start - a.start)) {
+    const alt = image.alt.replace(/[[\]\\]/g, "\\$&");
+    out = out.slice(0, image.start) + "![" + alt + "](figure:" + owner + "/" + slots.get(image.path) + ")" + out.slice(image.end);
+  }
+  const first = artifacts[0];
+  const thumbnail = await createThumbnail(blobs.get(first.sha256)!, first.mediaType);
+  return { markdown: out, prepared: { body, receipt, blobs, thumbnail } as Prepared };
 }

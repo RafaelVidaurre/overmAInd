@@ -823,6 +823,7 @@ export function createVisits(ctx) {
   // for. Other waits may be on anything, so they are stated, not addressed.
   function waitBanner(visit, where, run) {
     if (!visit?.waiting) return null;
+    if (visit.decision && run) return decisionCard(visit, where, run);
     const decision = ctx.isDecision(visit.waiting);
     const processing = !decision && Boolean(visit.waiting.processing);
     const key = decision ? "decision" : processing ? "processing" : "waiting";
@@ -846,7 +847,27 @@ export function createVisits(ctx) {
       ),
       decision ? actionButton(visit.waiting.action) : null,
       processing ? ctx.activityBar() : null,
-      visit.decision && run ? decisionForm(run, visit) : null,
+    );
+  }
+
+  /**
+   * A decision the person answers here: what is asked, the images it shows,
+   * and the answers the step accepts, laid out as one card to read top down.
+   */
+  function decisionCard(visit, where, run) {
+    const d = visit.decision;
+    return h(
+      "section",
+      { class: "decision-card", "aria-label": "Decision needed" },
+      h(
+        "header",
+        { class: "dc-head" },
+        h("span", { class: "dc-pill" }, icon("hand"), "Decision needed"),
+        h("span", { class: "hint" }, where ? h("span", {}, "in ", where, " · ") : null, time(visit.waiting.since, "asked ")),
+      ),
+      h("h2", { class: "dc-title", text: visit.waiting.reason }),
+      d.question ? h("div", { class: "dc-question" }, ctx.prose(d.question)) : null,
+      decisionForm(run, visit),
     );
   }
 
@@ -927,14 +948,14 @@ export function createVisits(ctx) {
       const look = /^audio\//.test(item.mediaType ?? "")
         ? h("div", { class: "dec-item-look audio" }, playerFor(item, item.label, "review"))
         : item.preview
-        ? h("a", { class: "dec-item-look", href: item.url, target: "_blank", rel: "noopener", title: "Open " + item.label }, h("img", { src: item.preview, alt: item.label, loading: "lazy" }))
+        ? h("button", { type: "button", class: "dec-item-look", "aria-label": "Enlarge " + item.label, onclick: () => ctx.lightbox(/^image\//.test(item.mediaType ?? "") ? item.url : item.preview, item.label) }, h("img", { src: item.preview, alt: item.label, loading: "lazy" }))
         : h("a", { class: "dec-item-look file", href: item.url, target: "_blank", rel: "noopener", title: "Open " + item.label }, icon("external"));
       return h("li", { class: "dec-item" + (/^audio\//.test(item.mediaType ?? "") ? " audio" : "") }, look, h("div", { class: "dec-item-body" }, h("b", { text: item.label }), item.title && item.title !== item.label ? h("span", { class: "hint", text: item.title }) : null, group, comment));
     });
-    const words = h("textarea", { class: "dec-words", id: "dec-words-" + visit.n, rows: "2", maxlength: "4000", placeholder: "Optional. Overall words for the next step." });
+    const words = h("textarea", { class: "dec-words", id: "dec-words-" + visit.n, rows: "2", maxlength: "4000", placeholder: "Anything the next step should know" });
     words.value = draft.words;
     words.addEventListener("input", () => (draft.words = words.value));
-    const send = h("button", { type: "submit", class: "btn action" }, h("span"));
+    const send = h("button", { type: "submit", class: "btn primary dc-send" }, h("span"));
     const error = h("p", { class: "dec-error", role: "alert" });
     const sync = () => {
       const sending = draft.state === "sending";
@@ -947,20 +968,19 @@ export function createVisits(ctx) {
         }
       const judged = r.items.filter((i) => draft.verdicts[i.id]).length;
       send.disabled = sending || judged < r.items.length;
-      send.firstChild.textContent = sending ? "Sending…" : judged < r.items.length ? "Judge every item (" + judged + " of " + r.items.length + ")" : "Send review";
+      send.firstChild.textContent = sending ? "Sending…" : judged < r.items.length ? "Judge every item · " + judged + " of " + r.items.length : "Send review";
       error.textContent = draft.error ?? "";
       error.hidden = !draft.error;
     };
     const form = h(
       "form",
       { class: "decision review", "aria-label": r.label },
-      d.question ? h("div", { class: "dec-question" }, ctx.prose(d.question)) : null,
-      h("p", { class: "dec-kind hint", text: r.label + " · " + r.items.length + (r.items.length === 1 ? " item" : " items") }),
+      h("h3", { class: "dc-section" }, r.label, h("span", { class: "hint", text: " · " + (r.items.length === 1 ? "1 item" : r.items.length + " items") })),
       h("ul", { class: "dec-items" }, rows),
-      h("label", { class: "dec-label", for: words.id, text: "Your words" }),
+      h("label", { class: "dc-label", for: words.id }, "Overall note ", h("span", { class: "hint", text: "optional · the next step receives it" })),
       words,
       error,
-      h("div", { class: "dec-send" }, send, h("span", { class: "hint", text: "The extension records your verdicts and picks the next step." })),
+      h("div", { class: "dc-actions" }, send),
     );
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -985,9 +1005,9 @@ export function createVisits(ctx) {
     const d = visit.decision;
     if (d.review) return reviewForm(run, visit);
     const key = run.id + "/" + visit.n + "@" + d.asked;
-    const draft = drafts.get(key) ?? { outcome: d.outcomes.length === 1 ? d.outcomes[0].name : null, words: "", state: "idle", error: null, focus: null };
+    const draft = drafts.get(key) ?? { sending: null, words: "", error: null, focus: null };
     drafts.set(key, draft);
-    const words = h("textarea", { class: "dec-words", id: "dec-words-" + visit.n, rows: "3", maxlength: "4000", placeholder: "Optional. The next step receives these words." });
+    const words = h("textarea", { class: "dec-words", id: "dec-words-" + visit.n, rows: "3", maxlength: "4000", placeholder: "Anything the next step should know" });
     words.value = draft.words;
     words.addEventListener("input", () => {
       draft.words = words.value;
@@ -997,63 +1017,48 @@ export function createVisits(ctx) {
     words.addEventListener("blur", () => setTimeout(() => {
       if (document.activeElement !== words && words.isConnected) draft.focus = null;
     }));
-    const choices = h(
-      "div",
-      { class: "dec-choices", role: "radiogroup", "aria-label": "Your answer" },
-      d.outcomes.map((o) => {
-        const on = draft.outcome === o.name;
-        const b = h("button", { type: "button", class: "dec-choice" + (on ? " on" : ""), role: "radio", "aria-checked": String(on) }, h("b", { text: outcomeText(o.name) }), o.note ? h("span", { class: "dec-note", text: o.note }) : null);
-        b.dataset.outcome = o.name;
-        b.addEventListener("click", () => {
-          draft.outcome = o.name;
-          draft.error = null;
-          sync();
-        });
-        return b;
-      }),
-    );
-    const send = h("button", { type: "submit", class: "btn action" }, h("span"));
     const error = h("p", { class: "dec-error", role: "alert" });
+    // Each answer is its own button: the first the step lists leads, the
+    // rest sit beside it, and what each means is written under it.
+    const buttons = d.outcomes.map((o, i) => {
+      const b = h("button", { type: "button", class: "btn dc-answer " + (i === 0 ? "primary" : "secondary"), "aria-label": "Answer " + outcomeText(o.name) + (o.note ? ". " + o.note : "") }, h("span", { text: outcomeText(o.name) }));
+      b.dataset.outcome = o.name;
+      b.addEventListener("click", async () => {
+        if (draft.sending) return;
+        draft.sending = o.name;
+        draft.error = null;
+        sync();
+        const failed = await sendAnswer(run, visit, { outcome: o.name, words: draft.words.trim() || undefined });
+        draft.sending = null;
+        if (failed) {
+          draft.error = failed;
+          if (b.isConnected) sync();
+        } else drafts.delete(key);
+        ctx.refresh();
+      });
+      return h("div", { class: "dc-option" }, b, o.note ? h("span", { class: "dc-note", text: o.note }) : null);
+    });
     // The visit page redraws only when the run changes, so the form keeps
-    // itself in step with what the person chose.
+    // itself in step while an answer is on its way.
     const sync = () => {
-      const sending = draft.state === "sending";
-      for (const b of choices.children) {
-        const on = b.dataset.outcome === draft.outcome;
-        b.classList.toggle("on", on);
-        b.setAttribute("aria-checked", String(on));
-        b.disabled = sending;
+      for (const wrap of buttons) {
+        const b = wrap.firstChild;
+        b.disabled = Boolean(draft.sending);
+        b.firstChild.textContent = draft.sending === b.dataset.outcome ? "Sending…" : outcomeText(b.dataset.outcome);
       }
-      words.disabled = sending;
-      send.disabled = sending || !draft.outcome;
-      send.firstChild.textContent = sending ? "Sending…" : draft.outcome ? "Answer: " + outcomeText(draft.outcome) : "Choose an answer";
+      words.disabled = Boolean(draft.sending);
       error.textContent = draft.error ?? "";
       error.hidden = !draft.error;
     };
     const form = h(
       "form",
       { class: "decision", "aria-label": "Answer this decision" },
-      d.question ? h("div", { class: "dec-question" }, ctx.prose(d.question)) : null,
-      choices,
-      h("label", { class: "dec-label", for: words.id, text: "Your words" }),
+      h("label", { class: "dc-label", for: words.id }, "Note ", h("span", { class: "hint", text: "optional · the next step receives it" })),
       words,
       error,
-      h("div", { class: "dec-send" }, send, h("span", { class: "hint", text: "Recorded as answered in the viewer." })),
+      h("div", { class: "dc-actions", role: "group", "aria-label": "Your answer" }, buttons),
     );
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (!draft.outcome || draft.state === "sending") return;
-      draft.state = "sending";
-      draft.error = null;
-      sync();
-      const failed = await sendAnswer(run, visit, { outcome: draft.outcome, words: draft.words.trim() || undefined });
-      if (failed) {
-        draft.state = "idle";
-        draft.error = failed;
-        if (form.isConnected) sync();
-      } else drafts.delete(key);
-      ctx.refresh();
-    });
+    form.addEventListener("submit", (e) => e.preventDefault());
     sync();
     // A live refresh rebuilds this form; put the cursor back where it was.
     if (draft.focus)

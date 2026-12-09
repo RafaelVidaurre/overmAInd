@@ -12,6 +12,10 @@ const markdown = unified().use(remarkParse).use(remarkGfm);
 
 const SAFE_LINK = /^(https?:|mailto:)/i;
 
+/** Finds the published image behind `figure:SLOT` while one text is converted. */
+type Figures = (slot: string) => { src: string; label: string } | null;
+let figures: Figures | undefined;
+
 function inline(nodes: PhrasingContent[]): InlineDTO[] {
   const out: InlineDTO[] = [];
   for (const node of nodes) {
@@ -40,9 +44,11 @@ function inline(nodes: PhrasingContent[]): InlineDTO[] {
       case "break":
         out.push({ t: "br" });
         break;
-      case "image":
-        out.push({ t: "text", v: node.alt ? "[" + node.alt + "]" : "" });
+      case "image": {
+        const shown = node.url.startsWith("figure:") ? figures?.(node.url.slice(7)) : null;
+        out.push(shown ? { t: "img", src: shown.src, alt: node.alt || shown.label } : { t: "text", v: node.alt ? "[" + node.alt + "]" : "" });
         break;
+      }
       case "html":
         out.push({ t: "code", v: node.value });
         break;
@@ -96,8 +102,13 @@ function blocks(nodes: RootContent[]): BlockDTO[] {
   return nodes.map(block).filter((b): b is BlockDTO => b !== null);
 }
 
-export function prose(source: string): BlockDTO[] {
-  return blocks(markdown.parse(source).children);
+export function prose(source: string, shown?: Figures): BlockDTO[] {
+  figures = shown;
+  try {
+    return blocks(markdown.parse(source).children);
+  } finally {
+    figures = undefined;
+  }
 }
 
 /** First paragraph as plain text, for list summaries. */

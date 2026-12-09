@@ -81,6 +81,7 @@ const visitView = createVisits({
   isDecision: (wait) => isDecision(wait),
   decisionLabel: (wait) => decisionLabel(wait),
   prose: (blocks) => prose(blocks),
+  lightbox: (src, alt) => lightbox(src, alt),
   refresh: () => refresh(),
   backToRun: (run, step, n) => backToRun(run, step, n),
   backLink: (crumbs) => backLink(crumbs),
@@ -533,17 +534,53 @@ function inlineNodes(list) {
           : h("span", { class: "link" }, inlineNodes(n.c));
       case "br":
         return h("br");
+      case "img":
+        return figureButton(n);
       default:
         return null;
     }
   });
 }
 
+/** An image a question shows: opens full size over the page. */
+function figureButton(n) {
+  return h("button", { type: "button", class: "figure-open", "aria-label": "Enlarge " + n.alt, onclick: () => lightbox(n.src, n.alt) }, h("img", { src: n.src, alt: n.alt, loading: "lazy", decoding: "async" }));
+}
+
+function lightbox(src, alt) {
+  const close = () => {
+    box.remove();
+    document.removeEventListener("keydown", onKey);
+    opener?.focus({ preventScroll: true });
+  };
+  const onKey = (e) => e.key === "Escape" && close();
+  const opener = document.activeElement;
+  const shut = h("button", { type: "button", class: "lightbox-close", "aria-label": "Close", onclick: close }, icon("close"));
+  const box = h(
+    "div",
+    { class: "lightbox", role: "dialog", "aria-modal": "true", "aria-label": alt, onclick: (e) => e.target === box && close() },
+    h("figure", {}, h("img", { src, alt }), alt ? h("figcaption", { text: alt }) : null),
+    shut,
+  );
+  document.addEventListener("keydown", onKey);
+  document.body.append(box);
+  shut.focus();
+}
+
 function blockNodes(list) {
   return list.map((b) => {
     switch (b.t) {
       case "p":
+      {
+        // A line of images is a figure, or a gallery when there are several,
+        // each captioned with its alt text.
+        const images = b.c.filter((n) => n.t === "img");
+        if (images.length && b.c.every((n) => n.t === "img" || n.t === "br" || (n.t === "text" && !n.v.trim()))) {
+          const one = (n) => h("figure", { class: "prose-figure" }, figureButton(n), n.alt ? h("figcaption", { text: n.alt }) : null);
+          return images.length === 1 ? one(images[0]) : h("div", { class: "prose-gallery" }, images.map(one));
+        }
         return h("p", {}, inlineNodes(b.c));
+      }
       case "h":
         return h("h" + Math.min(6, b.depth + 3), {}, inlineNodes(b.c));
       case "pre":

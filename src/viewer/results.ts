@@ -55,7 +55,9 @@ export function descriptors(
       }
     }
   }
+  // Images shown with a question appear in the question, not among results.
   return refs.flatMap(({ receipt, relation }) => {
+    if (relation === "shown") return [];
     const data = metadata(db, receipt);
     if (!data) return [];
     const id = publicId(receipt);

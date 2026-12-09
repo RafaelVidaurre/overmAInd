@@ -1102,9 +1102,47 @@ pre.report { margin: 0; padding: 14px 16px; font-family: var(--mono); font-size:
 .snippet-folder:focus-visible { outline: 2px solid var(--sel); outline-offset: 1px; }
 
 /* ---------- Decisions ---------- */
-.wait-banner > .decision { grid-column: 1 / -1; }
-.decision { display: grid; gap: 10px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); }
-.dec-question { max-height: 420px; overflow: auto; padding: 12px 14px; border-radius: var(--r-m); background: var(--surface); border: 1px solid var(--line); }
+/* A decision answered here: one card, read top down. The amber edge marks it
+   as waiting on the person without washing the whole card in colour. */
+.decision-card { position: relative; display: grid; gap: 14px; padding: 22px 24px 24px; border-radius: var(--r-l); background: var(--surface); border: 1px solid var(--line); box-shadow: inset 3px 0 0 var(--waiting-strong), 0 1px 2px rgb(0 0 0 / 6%); }
+.dc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }
+.dc-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: 999px; background: var(--waiting-soft); color: var(--waiting); font-weight: 600; }
+.dc-pill .i { width: 14px; height: 14px; }
+.dc-title { margin: 0; font-size: 19px; line-height: 1.35; font-weight: 650; letter-spacing: -0.01em; text-wrap: pretty; }
+.dc-question .prose { font-size: 14.5px; line-height: 1.65; max-width: 76ch; }
+.dc-question .prose li + li { margin-top: 4px; }
+.dc-question .prose strong { font-weight: 650; }
+.dc-question table { display: block; max-width: 100%; overflow-x: auto; }
+.dc-question th, .dc-question td { overflow-wrap: normal; word-break: normal; }
+.decision { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); }
+.dc-section { margin: 0; font-size: 14px; font-weight: 650; }
+.dc-label { font-size: 13px; font-weight: 600; }
+.dc-label .hint { font-weight: 400; }
+.dc-actions { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: flex-start; margin-top: 4px; }
+.dc-option { display: grid; gap: 6px; flex: 0 1 220px; }
+.dc-answer { width: 100%; min-height: 42px; font-size: 14px; font-weight: 600; justify-content: center; }
+.dc-answer[disabled], .dc-send[disabled] { opacity: .55; cursor: default; }
+.dc-note { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.dc-send { min-height: 42px; padding-inline: 18px; font-size: 14px; font-weight: 600; }
+/* Images shown with a question. */
+.prose-figure { margin: 6px 0 14px; display: grid; gap: 6px; }
+.prose-figure figcaption { font-size: 12.5px; color: var(--muted); }
+.figure-open { display: block; width: fit-content; justify-self: start; padding: 0; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface-2); overflow: hidden; cursor: zoom-in; max-width: 100%; }
+.figure-open img { display: block; max-width: 100%; max-height: 560px; width: auto; height: auto; }
+.figure-open:focus-visible { outline: 2px solid var(--sel); outline-offset: 2px; }
+p .figure-open { display: inline-block; vertical-align: middle; }
+p .figure-open img { max-height: 1.6em; }
+.prose-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin: 6px 0 14px; }
+.prose-gallery .prose-figure { margin: 0; }
+.prose-gallery .figure-open { width: 100%; }
+.prose-gallery .figure-open img { width: 100%; height: 180px; max-height: none; object-fit: cover; }
+.lightbox { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 32px; background: rgb(0 0 0 / 82%); }
+.lightbox figure { margin: 0; display: grid; gap: 10px; justify-items: center; max-height: 100%; }
+.lightbox img { max-width: calc(100vw - 64px); max-height: calc(100vh - 110px); object-fit: contain; border-radius: 6px; }
+.lightbox figcaption { color: #e6e6e6; font-size: 13.5px; }
+.lightbox-close { position: absolute; top: 14px; right: 14px; width: 40px; height: 40px; display: grid; place-items: center; border: 0; border-radius: 999px; background: rgb(255 255 255 / 14%); color: #fff; cursor: pointer; }
+.lightbox-close .i { width: 20px; height: 20px; }
+.dec-question { padding: 12px 14px; border-radius: var(--r-m); background: var(--surface); border: 1px solid var(--line); }
 .dec-question table { display: block; max-width: 100%; overflow-x: auto; }
 .dec-question th, .dec-question td { overflow-wrap: normal; word-break: normal; }
 .dec-choices { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -1120,9 +1158,11 @@ pre.report { margin: 0; padding: 14px 16px; font-family: var(--mono); font-size:
 .dec-send .btn[disabled] { opacity: .55; cursor: default; }
 .dec-error { color: var(--blocked); font-size: 13.5px; }
 .dec-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.dec-item { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; padding: 10px; border-radius: var(--r-m); background: var(--surface); border: 1px solid var(--line); }
-.dec-item-look { display: grid; place-items: center; width: 96px; height: 96px; border-radius: var(--r-s, 6px); overflow: hidden; background: var(--surface-2); color: var(--muted); }
-.dec-item-look img { width: 100%; height: 100%; object-fit: cover; }
+.dec-item { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; padding: 12px; border-radius: var(--r-m); background: var(--surface-2); border: 1px solid var(--line); }
+.dec-item-look { display: grid; place-items: center; width: 200px; height: 200px; border-radius: var(--r-s, 6px); overflow: hidden; background: var(--surface-2); color: var(--muted); }
+.dec-item-look img { width: 100%; height: 100%; object-fit: contain; }
+button.dec-item-look { padding: 0; border: 0; cursor: zoom-in; font: inherit; }
+button.dec-item-look:focus-visible { outline: 2px solid var(--sel); outline-offset: 2px; }
 .dec-item-body { display: grid; gap: 6px; align-content: start; min-width: 0; }
 /* A take to listen to: the player spans the card above its name and verdicts. */
 .dec-item.audio { grid-template-columns: minmax(0, 1fr); }
@@ -1182,16 +1222,15 @@ pre.report { margin: 0; padding: 14px 16px; font-family: var(--mono); font-size:
   .nav-short { display: inline; }
   .topnav .nav-wide-only { display: none; }
   .phone-only { display: flex; }
-  /* A reviewed item: its picture and name on top, verdicts across the width. */
-  .dec-item { grid-template-columns: 64px minmax(0, 1fr); row-gap: 8px; }
-  .dec-item-look { width: 64px; height: 64px; grid-row: 1 / span 2; }
-  .dec-item.audio { grid-template-columns: minmax(0, 1fr); }
-  .dec-item.audio .dec-item-look { width: 100%; height: auto; grid-row: auto; }
-  .dec-item.audio .dec-item-body > b, .dec-item.audio .dec-item-body > .hint { grid-column: 1; }
-  .dec-item-body { display: contents; }
-  .dec-item-body > b, .dec-item-body > .hint { grid-column: 2; align-self: end; }
-  .dec-item-body > .hint { align-self: start; }
-  .dec-item-body > .dec-choices, .dec-item-body > .dec-comment { grid-column: 1 / -1; }
+  /* A reviewed item: its picture across the width, then its name and verdicts. */
+  .decision-card { padding: 16px 16px 18px; gap: 12px; }
+  .dc-title { font-size: 17px; }
+  .dc-option { flex: 1 1 100%; }
+  .prose-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .prose-gallery .figure-open img { height: 120px; }
+  .dec-item { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
+  .dec-item-look { width: 100%; height: auto; max-height: 360px; aspect-ratio: auto; }
+  .dec-item-look img { height: auto; max-height: 360px; object-fit: contain; }
   .dec-choices.compact { flex-wrap: nowrap; }
   .dec-choices.compact .dec-choice { flex: 1; padding: 7px 6px; text-align: center; justify-items: center; }
   /* One column: what it is, where it is used, then how it works. */

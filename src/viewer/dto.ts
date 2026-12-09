@@ -163,6 +163,7 @@ export type InlineDTO =
   | { t: "code"; v: string }
   | { t: "strong" | "em" | "del"; c: InlineDTO[] }
   | { t: "link"; href: string | null; c: InlineDTO[] }
+  | { t: "img"; src: string; alt: string }
   | { t: "br" };
 
 export type BlockDTO =

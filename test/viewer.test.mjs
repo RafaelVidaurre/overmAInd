@@ -486,6 +486,43 @@ test("a person answers a decision in the viewer and the next agent receives thei
   assert.deepEqual(next.previous, { words: "Drop the towers." });
 });
 
+test("a question shows the images its Markdown names, with no extension", async (t) => {
+  const { project, cli, viewer } = await fixture(t);
+  await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);
+  const sharp = (await import("sharp")).default;
+  await mkdir(join(project, "notes"));
+  const png = await sharp({ create: { width: 40, height: 30, channels: 3, background: "#22aacc" } }).png().toBuffer();
+  await writeFile(join(project, "notes/marked.png"), png);
+  await writeFile(join(project, "notes/data.txt"), "not an image");
+  const work = await cli("start", "plan");
+  const ask = (body) => writeFile(join(project, "notes/brief.md"), body).then(() =>
+    cli("wait", work.run, work.visit, "--claim=" + work.claim, "--reason", "Confirm the noise", "--question", "@notes/brief.md"));
+  await assert.rejects(ask("![x](../../outside.png)"), (e) => /outside the project/.test(e.stdout + e.message));
+  await assert.rejects(ask("![x](data.txt)"), (e) => /not a PNG, JPEG or WebP/.test(e.stdout + e.message));
+  await ask("Where the noise is:\n\n![Marked plates](marked.png)\n\nKeep ![inline](./marked.png) and ![remote](https://example.com/a.png).");
+
+  const base = await viewer();
+  const visit = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0];
+  assert.equal(visit.attachmentCount, 0);
+  const figure = visit.decision.question[1].c[0];
+  assert.equal(figure.t, "img");
+  assert.equal(figure.alt, "Marked plates");
+  assert.equal(visit.decision.question[2].c[1].src, figure.src, "the same file is published once");
+  assert.deepEqual(visit.decision.question[2].c.at(-2), { t: "text", v: "[remote]" });
+  const image = await fetch(new URL(figure.src, base));
+  assert.equal(image.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+  assert.deepEqual((await getJSON(base, "/api/runs/" + work.run + "/visits/1/attachments")).body.attachments, []);
+
+  // Asking again with another image shows the new one.
+  await writeFile(join(project, "notes/second.png"), await sharp({ create: { width: 20, height: 20, channels: 3, background: "#cc2222" } }).png().toBuffer());
+  await ask("Now this:\n\n![Second](second.png)");
+  const again = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0].decision.question[1].c[0];
+  assert.equal(again.alt, "Second");
+  assert.notEqual(again.src, figure.src);
+  assert.equal((await fetch(new URL(again.src, base))).status, 200);
+});
+
 test("audio takes play in the viewer and can be judged in a review", async (t) => {
   const { project, cli, viewer } = await fixture(t);
   await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);

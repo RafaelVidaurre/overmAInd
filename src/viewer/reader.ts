@@ -132,13 +132,25 @@ function reviewDTO(db: DatabaseSync, project: string, run: Run, n: number, visit
   };
 }
 
+/** The images a visit's questions show, found by `publication/slot`. */
+function figuresOf(db: DatabaseSync, run: Run, n: number, visit: Visit) {
+  return (ref: string) => {
+    const [owner, slot] = ref.split("/");
+    const shown = (visit.publications ?? []).find((r) => r.relation === "shown" && publicId(r.receipt).startsWith(owner));
+    const data = shown && publicationMetadata(db, shown.receipt);
+    const index = data ? data.artifacts.findIndex((a) => a.slot === slot && a.mediaType.startsWith("image/")) : -1;
+    if (!data || index < 0) return null;
+    return { src: "/api/runs/" + run.id + "/visits/" + n + "/attachments/" + publicId(shown.receipt) + "/" + index + "/content", label: clip(data.artifacts[index].label, 120) };
+  };
+}
+
 function decisionDTO(db: DatabaseSync, project: string, session: Session, run: Run, n: number, visit: Visit): VisitDTO["decision"] {
   const wait = openDecision(visit);
   const step = wait && stepOf(session, run, visit);
   if (!wait || !step || step.call || step.fork || step.check) return undefined;
   return {
     asked: wait.since,
-    question: wait.question ? prose(wait.question) : null,
+    question: wait.question ? prose(wait.question, figuresOf(db, run, n, visit)) : null,
     outcomes: step.outcomes.map((name) => ({ name, ...(step.outcomeNotes?.[name] && { note: clip(step.outcomeNotes[name], 280) }) })),
     ...(wait.review && { review: reviewDTO(db, project, run, n, visit, wait.review) }),
   };
@@ -170,7 +182,7 @@ function visitDTO(db: DatabaseSync, project: string, session: Session, run: Run,
   const action = url && wait?.action ? { url, label: clip(wait.action.label, 80) } : undefined;
   return {
     n,
-    attachmentCount: new Set(visit.publications?.map((ref) => ref.receipt)).size,
+    attachmentCount: new Set(visit.publications?.filter((ref) => ref.relation !== "shown").map((ref) => ref.receipt)).size,
     attachmentRevision: visit.publications?.length ? digest(visit.publications).slice(0, 16) : undefined,
     thumbnail: previewFor(db, run.id, n, visit),
     step: visit.step,
@@ -195,7 +207,7 @@ function visitDTO(db: DatabaseSync, project: string, session: Session, run: Run,
           review: answerReviewDTO(db, project, visit),
           question: (() => {
             const asked = visit.waits?.findLast((w) => w.until === visit.answer!.at)?.question;
-            return asked ? prose(asked) : undefined;
+            return asked ? prose(asked, figuresOf(db, run, n, visit)) : undefined;
           })(),
         }
       : undefined,
@@ -273,7 +285,7 @@ function summary(session: Session): RunSummaryDTO {
     runs: Object.values(session.runs).filter((r) => !r.superseded).length,
     activeRuns: session.finished ? 0 : live.length,
     attachmentCount: new Set(Object.values(session.runs).flatMap((run) =>
-      run.visits.flatMap((v) => (v.publications ?? []).map((p) => p.receipt)))).size,
+      run.visits.flatMap((v) => (v.publications ?? []).filter((p) => p.relation !== "shown").map((p) => p.receipt)))).size,
   };
 }
 

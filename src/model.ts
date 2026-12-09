@@ -90,7 +90,8 @@ export interface Workflow {
   revision: string;
 }
 
-export type Relation = "made" | "supplied" | "reviewed";
+/** How a publication relates to a visit; `shown` images illustrate its question. */
+export type Relation = "made" | "supplied" | "reviewed" | "shown";
 export interface PublicationRef {
   receipt: string;
   relation: Relation;
