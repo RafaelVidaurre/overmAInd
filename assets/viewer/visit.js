@@ -23,6 +23,7 @@ const GROUP_HEADING = { made: "Also made here", supplied: "Supplied", reviewed: 
 const isImage = (a) => /^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(a.mediaType ?? "");
 const isModel = (a) => /^model\/gltf-binary$/i.test(a.mediaType ?? "") || /\.glb$/i.test(a.name ?? "");
 const isAudio = (a) => /^audio\/(wav|mpeg|ogg)$/i.test(a.mediaType ?? "");
+const isVideo = (a) => /^video\/(mp4|webm)$/i.test(a.mediaType ?? "");
 const isText = (a) => /^text\/(plain|markdown|csv)\b/i.test(a.mediaType ?? "") || /^application\/json\b/i.test(a.mediaType ?? "");
 
 export function formatOf(a) {
@@ -37,6 +38,8 @@ export function formatOf(a) {
     "audio/wav": "WAV",
     "audio/mpeg": "MP3",
     "audio/ogg": "Ogg",
+    "video/mp4": "MP4",
+    "video/webm": "WebM",
     "text/plain": "Text",
     "text/markdown": "Markdown",
     "text/csv": "CSV",
@@ -101,6 +104,12 @@ function normalize(raw, index) {
     } else if (shown.length === 1) {
       att.pres = "image";
       att.main = take(shown[0]);
+    } else if (artifacts.some((a) => isVideo(a) && !used.has(a))) {
+      // Clips play one under another, each under its own label.
+      att.pres = "video";
+      att.tracks = artifacts.filter((a) => isVideo(a) && !used.has(a));
+      att.tracks.forEach(take);
+      att.main = att.tracks[0];
     } else if (artifacts.some((a) => isAudio(a) && !used.has(a))) {
       // Takes of a sound play one after another, each under its own label.
       att.pres = "audio";
@@ -127,7 +136,7 @@ const headlineOf = (list) => list?.find((a) => a.relation === "made") ?? list?.[
 
 function describe(att) {
   const m = att.main;
-  const many = att.pres === "group" ? att.images : att.pres === "audio" && att.tracks.length > 1 ? att.tracks : null;
+  const many = att.pres === "group" ? att.images : (att.pres === "audio" || att.pres === "video") && att.tracks.length > 1 ? att.tracks : null;
   const fmt = many ? many.length + " " + formatOf(m) : m ? formatOf(m) : "";
   const size = many ? bytes(many.reduce((n, a) => n + (a.size ?? 0), 0)) : bytes(m?.size);
   return [att.label, fmt, size].filter(Boolean).join(" · ");
@@ -554,10 +563,22 @@ export function createVisits(ctx) {
     return e.el;
   }
 
-  /** A 3D model or a sound shown with a question, drawn as the stage draws results. */
+  /** A clip that keeps playing through live refreshes; it loops, since takes are short. */
+  function clipFor(art, label, placement) {
+    const key = placement + "|" + art.url;
+    const e = players.get(key) ?? { el: h("video", { controls: true, loop: true, playsinline: true, preload: "metadata", src: art.url }) };
+    e.el.setAttribute("aria-label", label);
+    if (art.poster) e.el.poster = art.poster;
+    touch(players, key, e);
+    trim(players, 24);
+    return e.el;
+  }
+
+  /** A 3D model, a sound or a clip shown with a question, drawn as the stage draws results. */
   function questionMedia(n) {
-    const art = { url: n.src, size: n.size, label: n.alt, name: n.alt, slot: "figure", mediaType: n.kind === "model" ? "model/gltf-binary" : "audio/*", state: "available" };
+    const art = { url: n.src, size: n.size, label: n.alt, name: n.alt, slot: "figure", mediaType: n.kind === "model" ? "model/gltf-binary" : n.kind + "/*", state: "available" };
     if (n.kind === "audio") return h("div", { class: "q-audio" }, playerFor(art, n.alt, "question"));
+    if (n.kind === "video") return h("div", { class: "q-video" }, clipFor(art, n.alt, "question"));
     return h("div", { class: "q-model" }, modelMedia({ main: art, preview: null, title: n.alt }, "question"));
   }
 
@@ -572,6 +593,22 @@ export function createVisits(ctx) {
           { class: "audio-take" },
           h("figcaption", {}, h("b", { text: art.label }), h("span", { class: "hint", text: [formatOf(art), bytes(art.size)].filter(Boolean).join(" · ") })),
           st ? unavailable(art, st) : playerFor(art, att.title + " · " + art.label, placement),
+        );
+      }),
+    );
+  }
+
+  function videoMedia(att, placement = "stage") {
+    return h(
+      "div",
+      { class: "video-list" + (att.tracks.length > 1 ? " many" : "") },
+      att.tracks.map((art) => {
+        const st = preState(art);
+        return h(
+          "figure",
+          { class: "video-take" },
+          st ? unavailable(art, st) : clipFor(art, att.title + " · " + art.label, placement),
+          h("figcaption", {}, h("b", { text: art.label }), h("span", { class: "hint", text: [formatOf(art), bytes(art.size)].filter(Boolean).join(" · ") })),
         );
       }),
     );
@@ -675,6 +712,7 @@ export function createVisits(ctx) {
     if (att.pres === "group") return h("div", { class: "media" }, groupMedia(att, placement));
     if (att.pres === "text") return h("div", { class: "media stretch" }, textMedia(att.main));
     if (att.pres === "audio") return h("div", { class: "media stretch" }, audioMedia(att));
+    if (att.pres === "video") return h("div", { class: "media stretch" }, videoMedia(att, placement));
     if (att.pres === "model") return modelMedia(att, placement);
     const st = preState(att.main);
     return h("div", { class: "media stretch" }, st && st !== "oversize" ? unavailable(att.main, st) : fileCard(att.main, "no preview for this format"));
@@ -755,7 +793,7 @@ export function createVisits(ctx) {
       );
     }
     const sideOf = (x, a) => {
-      const body = a.pres === "group" ? groupMedia(a, "cmp:" + x.n) : a.pres === "image" ? imageMedia(a.main, a.title, "cmp:" + x.n) : a.pres === "audio" ? audioMedia(a, "cmp:" + x.n) : fileCard(a.main, "");
+      const body = a.pres === "group" ? groupMedia(a, "cmp:" + x.n) : a.pres === "image" ? imageMedia(a.main, a.title, "cmp:" + x.n) : a.pres === "audio" ? audioMedia(a, "cmp:" + x.n) : a.pres === "video" ? videoMedia(a, "cmp:" + x.n) : fileCard(a.main, "");
       return h("div", { class: "cmp-side" }, h("span", { class: "side-l", text: label(x) }), body);
     };
     return h("div", { class: "cmp" + (att.pres === "group" ? " cmp-group" : "") }, sideOf(prev, prevAtt), sideOf(v, att));
@@ -972,7 +1010,7 @@ export function createVisits(ctx) {
     const items = r.items;
     const n = items.length;
     draft.at = Math.min(Math.max(0, draft.at), n - 1);
-    const kindOf = (item) => (/^image\//.test(item.mediaType) ? "image" : /^audio\//.test(item.mediaType) ? "audio" : /^model\//.test(item.mediaType) ? "model" : "file");
+    const kindOf = (item) => (/^image\//.test(item.mediaType) ? "image" : /^audio\//.test(item.mediaType) ? "audio" : /^video\//.test(item.mediaType) ? "video" : /^model\//.test(item.mediaType) ? "model" : "file");
     const tone = (name) => toneOf(r.verdicts, name);
     const verdictLabel = (name) => r.verdicts.find((v) => v.name === name)?.label ?? "";
     const sending = () => draft.state === "sending";
@@ -985,7 +1023,10 @@ export function createVisits(ctx) {
     const thumbOf = (item, place) => {
       const k = kindOf(item);
       const src = item.preview ?? (k === "image" ? item.url : null);
-      return src ? reviewImg(place, src, item.label) : h("span", { class: "rv-glyph" }, icon(k === "audio" ? "sound" : k === "model" ? "cube" : "doc"), place === "strip" ? h("small", { text: item.label }) : null);
+      if (src) return reviewImg(place, src, item.label);
+      // A clip without a still shows its opening frame.
+      if (k === "video") return h("span", { class: "rv-still" }, h("video", { src: item.url + "#t=0.1", muted: true, playsinline: true, preload: "metadata", "aria-hidden": "true", tabindex: "-1" }), h("span", { class: "rv-play" }, icon("video")));
+      return h("span", { class: "rv-glyph" }, icon(k === "audio" ? "sound" : k === "model" ? "cube" : "doc"), place === "strip" ? h("small", { text: item.label }) : null);
     };
 
     /** The item drawn large: a picture to zoom, a model to turn, a sound to play. */
@@ -998,6 +1039,7 @@ export function createVisits(ctx) {
         const preview = item.preview ? { url: item.preview, label: item.label, name: item.label, mediaType: "image/png", state: "available" } : null;
         return h("div", { class: "rv-model" }, modelMedia({ main: art, preview, title: item.label }, "review"));
       }
+      if (k === "video") return h("div", { class: "rv-video" }, clipFor({ url: item.url, poster: item.preview }, item.label, "review"));
       if (k === "audio") return h("div", { class: "rv-audio" }, item.preview ? reviewImg("stage", item.preview, item.label) : h("span", { class: "rv-glyph big" }, icon("sound")), playerFor(item, item.label, "review"));
       return h("a", { class: "rv-file", href: item.url, target: "_blank", rel: "noopener" }, icon("doc"), h("b", { text: "Open " + item.label }), h("span", { class: "hint", text: item.mediaType }));
     };
@@ -1079,7 +1121,7 @@ export function createVisits(ctx) {
         panelVerdicts,
         h("label", { class: "rv-label", for: comment.id }, "Comment", h("span", { class: "hint", text: "optional" })),
         comment,
-        n > 1 ? h("p", { class: "hint rv-keys" }, h("kbd", { text: "←" }), " ", h("kbd", { text: "→" }), " move · ", h("kbd", { text: keysHint }), " judge and go on", items.some((it) => kindOf(it) === "image") ? [" · ", h("kbd", { text: "F" }), " full screen"] : null) : null,
+        n > 1 ? h("p", { class: "hint rv-keys" }, h("kbd", { text: "←" }), " ", h("kbd", { text: "→" }), " move · ", h("kbd", { text: keysHint }), " judge and go on", items.some((it) => kindOf(it) === "image" || kindOf(it) === "video") ? [" · ", h("kbd", { text: "F" }), " full screen"] : null) : null,
       ),
       n > 1 ? strip : null,
     );
@@ -1091,6 +1133,8 @@ export function createVisits(ctx) {
         { class: "rv-cell k-" + kindOf(item) },
         kindOf(item) === "audio"
           ? h("div", { class: "rv-cell-look audio" }, playerFor(item, item.label, "grid"))
+          : kindOf(item) === "video"
+            ? h("div", { class: "rv-cell-look video" }, clipFor({ url: item.url, poster: item.preview }, item.label, "grid"))
           : h("button", { type: "button", class: "rv-cell-look", "aria-label": kindOf(item) === "image" ? "Show " + item.label + " full screen" : "Open " + item.label + " one by one", onclick: () => (kindOf(item) === "image" ? openFull(i) : (setMode("one"), go(i))) }, thumbOf(item, "grid")),
         h("div", { class: "rv-cell-head" }, numbered ? null : h("span", { class: "rv-num", text: String(i + 1) }), h("b", { text: nameOf(i) }), h("button", { type: "button", class: "linkish rv-cell-open", onclick: () => (setMode("one"), go(i)) }, "Comment")),
         verdictButtons(i, "small"),
@@ -1261,6 +1305,8 @@ export function createVisits(ctx) {
       form,
       full: false,
       key(e) {
+        // A clip playing full screen keeps the keys for its own controls.
+        if (document.fullscreenElement) return false;
         if (e.key === "Escape" && fullView) return fullView.close(), true;
         if (!fullView && draft.mode === "grid" && n > 1 && !/^[1-9]$/.test(e.key)) return false;
         // Keys act only while the review is on screen, so they never steal the page's own.
@@ -1271,6 +1317,7 @@ export function createVisits(ctx) {
         if (e.key === "ArrowLeft" && n > 1) return go(draft.at - 1), true;
         if (e.key === "ArrowRight" && n > 1) return go(draft.at + 1), true;
         if ((e.key === "f" || e.key === "F") && !fullView && kindOf(items[draft.at]) === "image") return openFull(draft.at), true;
+        if ((e.key === "f" || e.key === "F") && !fullView && kindOf(items[draft.at]) === "video") return stage.querySelector("video")?.requestFullscreen?.(), true;
         const k = /^[1-9]$/.test(e.key) ? Number(e.key) - 1 : -1;
         if (k >= 0 && k < r.verdicts.length && !(draft.mode === "grid" && !fullView && n > 1)) return judge(draft.at, r.verdicts[k].name, true), true;
         return false;

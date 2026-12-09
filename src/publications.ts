@@ -105,6 +105,16 @@ async function publicMediaType(
     // The browser plays these natively; the size keeps playback responsive.
     if (supports("audio") && size <= 25 * MiB) return type;
   }
+  if (type === "video/mp4" || type === "video/webm") {
+    const isMp4 = bytes.toString("ascii", 4, 8) === "ftyp";
+    const isWebm = bytes.subarray(0, 4).equals(Buffer.from("1a45dfa3", "hex"));
+    requireThat(
+      type === "video/mp4" ? isMp4 : isWebm,
+      "Video signature does not match the declared format.",
+    );
+    // The browser plays these natively, seeking by byte range.
+    if (supports("video") && size <= maximumFile) return type;
+  }
   if (type === "text/plain" && supports("text") && size <= 64 * 1024) {
     new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     return type;
@@ -373,10 +383,12 @@ export async function prepareFigures(root: string, markdown: string, base: strin
       : ascii(0, 4) === "RIFF" && ascii(8, 12) === "WAVE" ? "audio/wav"
       : ascii(0, 4) === "OggS" ? "audio/ogg"
       : ascii(0, 3) === "ID3" || (bytes[0] === 255 && (bytes[1] & 0xe0) === 0xe0) ? "audio/mpeg"
+      : ascii(4, 8) === "ftyp" ? "video/mp4"
+      : bytes.subarray(0, 4).equals(Buffer.from("1a45dfa3", "hex")) ? "video/webm"
       : undefined;
-    requireThat(declared, "The question shows a file that is not an image (PNG, JPEG, WebP), a GLB model or audio (WAV, MP3, Ogg): " + image.path);
+    requireThat(declared, "The question shows a file that is not an image (PNG, JPEG, WebP), a GLB model, audio (WAV, MP3, Ogg) or video (MP4, WebM): " + image.path);
     // The same checks as any publication: the viewer must be able to draw it.
-    const mediaType = await publicMediaType(declared, bytes, ["image", "model", "audio"]);
+    const mediaType = await publicMediaType(declared, bytes, ["image", "model", "audio", "video"]);
     requireThat(mediaType === declared, "The question shows a file the viewer cannot display (too large, or a model that references other files): " + image.path);
     const slot = "f" + (slots.size + 1);
     slots.set(image.path, slot);

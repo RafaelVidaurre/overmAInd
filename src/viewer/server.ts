@@ -179,7 +179,7 @@ export function startViewer(options: ViewerOptions) {
     if (!content) return json(res, 404, { error: "NOT_FOUND" });
     const { mediaType, size, bytes, range } = content;
     if (content.unsatisfied) return send(res, 416, "", "text/plain", { "Content-Range": "bytes */" + size });
-    const inline = /^(image\/(png|jpeg|webp|gif)|audio\/(wav|mpeg|ogg)|model\/gltf-binary|text\/plain)$/.test(mediaType);
+    const inline = /^(image\/(png|jpeg|webp|gif)|audio\/(wav|mpeg|ogg)|video\/(mp4|webm)|model\/gltf-binary|text\/plain)$/.test(mediaType);
     const headers: Record<string, string> = {
       "Content-Length": String(range ? range.end - range.start + 1 : size),
       "Content-Disposition": inline ? "inline" : "attachment",

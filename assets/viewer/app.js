@@ -542,9 +542,9 @@ function inlineNodes(list) {
   });
 }
 
-/** A file a question shows: an image to enlarge, a 3D model to turn, or a sound to play. */
+/** A file a question shows: an image to enlarge, a 3D model to turn, or a sound or clip to play. */
 function figureOf(n) {
-  return n.kind === "model" || n.kind === "audio" ? visitView.questionMedia(n) : figureButton(n);
+  return n.kind === "model" || n.kind === "audio" || n.kind === "video" ? visitView.questionMedia(n) : figureButton(n);
 }
 
 /** An image a question shows: opens full size over the page. */

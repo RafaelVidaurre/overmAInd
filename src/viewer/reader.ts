@@ -140,7 +140,7 @@ function figuresOf(db: DatabaseSync, run: Run, n: number, visit: Visit) {
     const data = shown && publicationMetadata(db, shown.receipt);
     const index = data ? data.artifacts.findIndex((a) => a.slot === slot) : -1;
     const art = data?.artifacts[index];
-    const kind: "image" | "model" | "audio" | null = art?.mediaType.startsWith("image/") ? "image" : art?.mediaType === "model/gltf-binary" ? "model" : art?.mediaType.startsWith("audio/") ? "audio" : null;
+    const kind: "image" | "model" | "audio" | "video" | null = art?.mediaType.startsWith("image/") ? "image" : art?.mediaType === "model/gltf-binary" ? "model" : art?.mediaType.startsWith("audio/") ? "audio" : art?.mediaType.startsWith("video/") ? "video" : null;
     if (!art || !kind) return null;
     return { src: "/api/runs/" + run.id + "/visits/" + n + "/attachments/" + publicId(shown!.receipt) + "/" + index + "/content", label: clip(art.label, 120), kind, size: art.size };
   };

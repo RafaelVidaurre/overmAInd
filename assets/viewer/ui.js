@@ -33,6 +33,7 @@ export function s(tag, attrs = {}, ...children) {
 }
 
 export const ICONS = {
+  video: "M3.5 6.5h12v11h-12zM15.5 10.5l5-3v9l-5-3",
   agent: "M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM5 20a7 7 0 0 1 14 0",
   check: "M8.5 12.5l2.5 2.5 4.5-5M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17z",
   call: "M4 4h11v11H4zM9 9v11h11V9",
@@ -84,7 +85,7 @@ export const WORKFLOW_ICONS = {
   chat: "M4.5 5.5h15v10H11l-4.5 4v-4h-2z",
   search: "M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15 15l5 5",
   sound: ICONS.sound,
-  video: "M3.5 6.5h12v11h-12zM15.5 10.5l5-3v9l-5-3",
+  video: ICONS.video,
   globe: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM3.5 12h17M12 3.5c-2.5 2.5-3.5 5.5-3.5 8.5s1 6 3.5 8.5M12 3.5c2.5 2.5 3.5 5.5 3.5 8.5s-1 6-3.5 8.5",
   gear: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8",
 };

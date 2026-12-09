@@ -164,7 +164,7 @@ export type InlineDTO =
   | { t: "strong" | "em" | "del"; c: InlineDTO[] }
   | { t: "link"; href: string | null; c: InlineDTO[] }
   /** A file shown with a question: drawn as an image, a 3D model or a player. */
-  | { t: "img"; src: string; alt: string; kind: "image" | "model" | "audio"; size: number }
+  | { t: "img"; src: string; alt: string; kind: "image" | "model" | "audio" | "video"; size: number }
   | { t: "br" };
 
 export type BlockDTO =

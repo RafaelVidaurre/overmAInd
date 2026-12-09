@@ -13,7 +13,7 @@ const markdown = unified().use(remarkParse).use(remarkGfm);
 const SAFE_LINK = /^(https?:|mailto:)/i;
 
 /** Finds the published image behind `figure:SLOT` while one text is converted. */
-type Figures = (slot: string) => { src: string; label: string; kind: "image" | "model" | "audio"; size: number } | null;
+type Figures = (slot: string) => { src: string; label: string; kind: "image" | "model" | "audio" | "video"; size: number } | null;
 let figures: Figures | undefined;
 
 function inline(nodes: PhrasingContent[]): InlineDTO[] {

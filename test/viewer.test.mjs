@@ -507,7 +507,11 @@ test("a question shows the images its Markdown names, with no extension", async 
   const wav = Buffer.alloc(44 + 80);
   wav.write("RIFF", 0); wav.writeUInt32LE(36 + 80, 4); wav.write("WAVE", 8);
   await writeFile(join(project, "notes/creak.wav"), wav);
-  await ask("Where the noise is:\n\n![Marked plates](marked.png)\n\nKeep ![inline](./marked.png) and ![remote](https://example.com/a.png).\n\n![Cage](cage.glb) ![Creak](creak.wav)");
+  // An MP4 clip plays too, seekable by byte range.
+  const mp4 = Buffer.alloc(64);
+  mp4.writeUInt32BE(24, 0); mp4.write("ftypisom", 4);
+  await writeFile(join(project, "notes/sway.mp4"), mp4);
+  await ask("Where the noise is:\n\n![Marked plates](marked.png)\n\nKeep ![inline](./marked.png) and ![remote](https://example.com/a.png).\n\n![Cage](cage.glb) ![Creak](creak.wav) ![Sway](sway.mp4)");
 
   const base = await viewer();
   const visit = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0];
@@ -517,7 +521,12 @@ test("a question shows the images its Markdown names, with no extension", async 
   assert.equal(figure.alt, "Marked plates");
   assert.equal(visit.decision.question[2].c[1].src, figure.src, "the same file is published once");
   assert.deepEqual(visit.decision.question[2].c.at(-2), { t: "text", v: "[remote]" });
-  assert.deepEqual(visit.decision.question[3].c.filter((n) => n.t === "img").map((n) => [n.alt, n.kind, n.size]), [["Cage", "model", glb.length], ["Creak", "audio", wav.length]]);
+  assert.deepEqual(visit.decision.question[3].c.filter((n) => n.t === "img").map((n) => [n.alt, n.kind, n.size]), [["Cage", "model", glb.length], ["Creak", "audio", wav.length], ["Sway", "video", mp4.length]]);
+  const clip = visit.decision.question[3].c.find((n) => n.kind === "video");
+  const part = await fetch(new URL(clip.src, base), { headers: { Range: "bytes=4-11" } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get("content-type"), "video/mp4");
+  assert.equal(Buffer.from(await part.arrayBuffer()).toString("ascii"), "ftypisom");
   assert.equal(figure.kind, "image");
   const image = await fetch(new URL(figure.src, base));
   assert.equal(image.headers.get("content-type"), "image/png");
@@ -590,6 +599,47 @@ console.log(JSON.stringify({ outcome: "accepted", result: {} }));`);
   await cli("answer", work.run, work.visit, "--verdicts", JSON.stringify({ items: [{ id: asking.review.items[0].id, verdict: "keep" }] }), "--relay", "Notifai");
   const told = JSON.parse(await readFile(join(project, "decided.json"), "utf8"));
   assert.deepEqual([told.answeredIn, told.relay], ["relay", "Notifai"]);
+});
+
+test("video clips play in the viewer and can be judged in a review", async (t) => {
+  const { project, cli, viewer } = await fixture(t);
+  await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);
+  const { createHash } = await import("node:crypto");
+  await mkdir(join(project, "exports"));
+  const clip = Buffer.alloc(96);
+  clip.writeUInt32BE(24, 0); clip.write("ftypisom", 4);
+  await writeFile(join(project, "exports/sway.mp4"), clip);
+  const sha256 = createHash("sha256").update(clip).digest("hex");
+  await writeFile(join(project, ".overmaind/extensions.json"), JSON.stringify({ version: 1, enabled: ["tool.json"], exportRoots: ["exports"] }));
+  await writeFile(join(project, "decide.mjs"), `console.log(JSON.stringify({ outcome: "accepted", result: {} }));`);
+  await writeFile(join(project, "tool.json"), JSON.stringify({
+    version: 1, id: "studio", capabilities: {
+      "visit-results/v1": { types: { motion: { label: "Motion", presentations: ["video", "file"] } } },
+      "reviews/v1": { kinds: { watch: { label: "Watching review", decide: [process.execPath, "./decide.mjs"], verdicts: [{ name: "keep" }, { name: "redo" }] } } },
+    },
+  }));
+  const stage = async (mediaType) => {
+    await writeFile(join(project, "manifest.json"), JSON.stringify({ type: "studio/motion", record: "motion/1", title: "Forest sway", artifacts: [{ role: "clip", slot: "a", label: "Whole scene", file: "exports/sway.mp4", mediaType, sha256 }] }));
+    return cli("artifacts", "stage", "--manifest", "@manifest.json");
+  };
+  await assert.rejects(stage("video/webm"), (e) => /Video signature/.test(e.stdout + e.message));
+  const { receipt } = await stage("video/mp4");
+  const work = await cli("start", "plan");
+  // The question shows the clip too; what a question shows is never an item to judge.
+  await writeFile(join(project, "q.md"), "Does it sway?\n\n![Sway](exports/sway.mp4)\n");
+  const asking = await cli("wait", work.run, work.visit, "--claim=" + work.claim, "--reason", "Watch the sway",
+    "--question", "@q.md", "--review", "studio/watch", "--publication", receipt, "--relation", "made");
+  assert.deepEqual(asking.review.items.map((i) => i.label), ["Whole scene"]);
+
+  const base = await viewer();
+  const [motion] = (await getJSON(base, "/api/runs/" + work.run + "/visits/1/attachments")).body.attachments;
+  assert.equal(motion.artifacts[0].mediaType, "video/mp4");
+  const played = await fetch(new URL(motion.artifacts[0].url, base), { headers: { Range: "bytes=4-11" } });
+  assert.equal(played.status, 206);
+  assert.equal(played.headers.get("content-type"), "video/mp4");
+  assert.equal(Buffer.from(await played.arrayBuffer()).toString("ascii"), "ftypisom");
+  const { review } = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0].decision;
+  assert.deepEqual(review.items.map((i) => i.mediaType), ["video/mp4"]);
 });
 
 test("an extension's review: the person judges each item and the extension picks the outcome", async (t) => {

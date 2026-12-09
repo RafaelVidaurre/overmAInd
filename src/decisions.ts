@@ -33,12 +33,12 @@ export interface ReviewItem {
   index: number;
 }
 
-/** The items a review covers: each published file on the visit, once. */
+/** The items a review covers: each published file on the visit, once. The files a question shows only illustrate it. */
 export function reviewItems(db: DatabaseSync, refs: readonly PublicationRef[]): ReviewItem[] {
   const seen = new Set<string>();
   const items: ReviewItem[] = [];
-  for (const { receipt } of refs) {
-    if (seen.has(receipt)) continue;
+  for (const { receipt, relation } of refs) {
+    if (relation === "shown" || seen.has(receipt)) continue;
     seen.add(receipt);
     const data = publicationMetadata(db, receipt);
     if (!data) continue;
