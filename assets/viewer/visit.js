@@ -916,10 +916,15 @@ export function createVisits(ctx) {
     );
   }
 
-  /** A person's recorded answer, in their words. */
-  function answerLine(v) {
+  /** Answers being changed, by visit and answer time, so a live refresh keeps the form open. */
+  const changing = new Set();
+
+  /** A person's recorded answer, in their words; while nothing after it has finished, they can change it. */
+  function answerLine(run, v) {
     const a = v.answer;
     if (!a) return null;
+    const key = run.id + "/" + v.n + "@change:" + a.at;
+    const open = a.change && changing.has(key);
     return h(
       "div",
       { class: "answer-line", role: "note" },
@@ -929,9 +934,16 @@ export function createVisits(ctx) {
         {},
         h("b", { text: "Answered: " + outcomeText(a.outcome) }),
         h("span", { class: "hint" }, " · ", a.via === "viewer" ? "in the viewer" : "passed on from " + (a.relay ?? "elsewhere"), " · ", time(a.at)),
+        a.replaced ? h("span", { class: "hint" }, " · changed from ", h("b", { text: outcomeText(a.replaced.outcome) })) : null,
+        a.change && !open ? h("button", { type: "button", class: "linkish answer-change", onclick: () => (changing.add(key), changed()) }, "Change answer") : null,
         a.review ? h("ul", { class: "answer-review" }, a.review.items.map((i) => h("li", {}, h("b", { text: i.label }), " · ", h("span", { class: "v-" + i.verdict, text: i.verdictLabel }), i.comment ? h("span", { class: "hint", text: " — " + i.comment }) : null))) : null,
         a.words ? h("blockquote", { class: "answer-words", text: a.words }) : null,
         a.question ? h("details", { class: "answer-asked" }, h("summary", { text: "What was asked" }), h("div", { class: "dec-question" }, ctx.prose(a.question))) : null,
+        open
+          ? h("div", { class: "answer-changing" },
+              h("p", { class: "hint", text: "The step that followed your answer has not finished, so you can still change it. It starts again from your new answer." }),
+              answerForm(run, v, { key, outcomes: a.change, asked: a.at, change: true, words: a.words ?? "", onCancel: () => (changing.delete(key), changed()) }))
+          : null,
       ),
     );
   }
@@ -948,7 +960,7 @@ export function createVisits(ctx) {
       const res = await fetch("/api/runs/" + run.id + "/visits/" + visit.n + "/answer", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Overmaind-Token": document.querySelector('meta[name="overmaind-token"]')?.content ?? "" },
-        body: JSON.stringify({ ...body, asked: visit.decision.asked }),
+        body: JSON.stringify({ asked: visit.decision?.asked, ...body }),
       });
       const out = await res.json().catch(() => ({}));
       return res.ok ? null : out.message || "The answer could not be recorded.";
@@ -1389,10 +1401,18 @@ export function createVisits(ctx) {
   function decisionForm(run, visit) {
     const d = visit.decision;
     if (d.review) return reviewForm(run, visit);
-    const key = run.id + "/" + visit.n + "@" + d.asked;
-    const draft = drafts.get(key) ?? { sending: null, words: "", error: null, focus: null };
+    return answerForm(run, visit, { key: run.id + "/" + visit.n + "@" + d.asked, outcomes: d.outcomes, asked: d.asked });
+  }
+
+  /**
+   * Choose one of the step's outcomes, then send it: choosing never sends, so
+   * a stray click or a key on a focused button cannot answer for the person.
+   * The same form changes an answer already given.
+   */
+  function answerForm(run, visit, { key, outcomes, asked, change = false, words: was = "", onCancel }) {
+    const draft = drafts.get(key) ?? { sending: false, chosen: null, words: was, error: null, focus: null };
     drafts.set(key, draft);
-    const words = h("textarea", { class: "dec-words", id: "dec-words-" + visit.n, rows: "3", maxlength: "4000", placeholder: "Anything the next step should know" });
+    const words = h("textarea", { class: "dec-words", id: "dec-words-" + visit.n + (change ? "-change" : ""), rows: "3", maxlength: "4000", placeholder: "What should the next step know?" });
     words.value = draft.words;
     words.addEventListener("input", () => {
       draft.words = words.value;
@@ -1403,47 +1423,59 @@ export function createVisits(ctx) {
       if (document.activeElement !== words && words.isConnected) draft.focus = null;
     }));
     const error = h("p", { class: "dec-error", role: "alert" });
-    // Each answer is its own button: the first the step lists leads, the
-    // rest sit beside it, and what each means is written under it.
-    const buttons = d.outcomes.map((o, i) => {
-      const b = h("button", { type: "button", class: "btn dc-answer " + (i === 0 ? "primary" : "secondary"), "aria-label": "Answer " + outcomeText(o.name) + (o.note ? ". " + o.note : "") }, h("span", { text: outcomeText(o.name) }));
+    const choices = outcomes.map((o) => {
+      const b = h("button", { type: "button", class: "dc-choice", role: "radio", "aria-checked": "false" }, h("b", { text: outcomeText(o.name) }), o.note ? h("span", { class: "dc-note", text: o.note }) : null);
       b.dataset.outcome = o.name;
-      b.addEventListener("click", async () => {
+      b.addEventListener("click", () => {
         if (draft.sending) return;
-        draft.sending = o.name;
+        draft.chosen = draft.chosen === o.name ? null : o.name;
         draft.error = null;
         sync();
-        const failed = await sendAnswer(run, visit, { outcome: o.name, words: draft.words.trim() || undefined });
-        draft.sending = null;
-        if (failed) {
-          draft.error = failed;
-          if (b.isConnected) sync();
-        } else drafts.delete(key);
-        ctx.refresh();
       });
-      return h("div", { class: "dc-option" }, b, o.note ? h("span", { class: "dc-note", text: o.note }) : null);
+      return b;
     });
-    // The visit page redraws only when the run changes, so the form keeps
-    // itself in step while an answer is on its way.
+    const send = h("button", { type: "submit", class: "btn primary dc-send" });
+    const cancel = onCancel ? h("button", { type: "button", class: "btn secondary", onclick: () => (drafts.delete(key), onCancel()) }, "Keep my answer") : null;
     const sync = () => {
-      for (const wrap of buttons) {
-        const b = wrap.firstChild;
-        b.disabled = Boolean(draft.sending);
-        b.firstChild.textContent = draft.sending === b.dataset.outcome ? "Sending…" : outcomeText(b.dataset.outcome);
+      for (const b of choices) {
+        const on = draft.chosen === b.dataset.outcome;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-checked", String(on));
+        b.disabled = draft.sending;
       }
-      words.disabled = Boolean(draft.sending);
+      send.disabled = draft.sending || !draft.chosen;
+      send.textContent = draft.sending ? "Sending…" : draft.chosen ? (change ? "Change to " : "Send · ") + outcomeText(draft.chosen) : "Choose an answer above";
+      words.disabled = draft.sending;
       error.textContent = draft.error ?? "";
       error.hidden = !draft.error;
     };
     const form = h(
       "form",
-      { class: "decision", "aria-label": "Answer this decision" },
+      { class: "decision", "aria-label": change ? "Change your answer" : "Answer this decision" },
+      h("div", { class: "dc-label", id: "dc-choices-" + visit.n }, change ? "Your new answer" : "Your answer"),
+      h("div", { class: "dc-choices", role: "radiogroup", "aria-labelledby": "dc-choices-" + visit.n }, choices),
       h("label", { class: "dc-label", for: words.id }, "Note ", h("span", { class: "hint", text: "optional · the next step receives it" })),
       words,
       error,
-      h("div", { class: "dc-actions", role: "group", "aria-label": "Your answer" }, buttons),
+      h("div", { class: "dc-actions" }, send, cancel),
     );
-    form.addEventListener("submit", (e) => e.preventDefault());
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (draft.sending || !draft.chosen) return;
+      draft.sending = true;
+      draft.error = null;
+      sync();
+      const failed = await sendAnswer(run, visit, { outcome: draft.chosen, words: draft.words.trim() || undefined, asked, ...(change && { change: true }) });
+      draft.sending = false;
+      if (failed) {
+        draft.error = failed;
+        if (form.isConnected) sync();
+      } else {
+        drafts.delete(key);
+        changing.delete(key);
+      }
+      ctx.refresh();
+    });
     sync();
     // A live refresh rebuilds this form; put the cursor back where it was.
     if (draft.focus)
@@ -1827,7 +1859,7 @@ export function createVisits(ctx) {
     shownModels = new Set();
     const list = d.list ?? [];
     const staged = list.find((a) => a.id === ui.stage) ?? headlineOf(list);
-    const main = [waitBanner(v, null, run), answerLine(v), claimLine(run, v), whyLine(run, wf, v), stage(run, v, d), attemptStrip(run, v), childGrid(run, v)];
+    const main = [waitBanner(v, null, run), answerLine(run, v), claimLine(run, v), whyLine(run, wf, v), stage(run, v, d), attemptStrip(run, v), childGrid(run, v)];
     const side = [
       outcomeBlock(run, wf, v),
       otherAttachments(run, v, list, staged),

@@ -1,5 +1,5 @@
 import { allowedToolUrl } from "../extensions.js";
-import { openDecision, reviewItems, type ReviewItem } from "../decisions.js";
+import { changeable, openDecision, reviewItems, type ReviewItem } from "../decisions.js";
 import { registry, type ReviewKind } from "../extensions.js";
 import { publicationMetadata, publicId } from "../publications.js";
 import { prose } from "./prose.js";
@@ -28,6 +28,11 @@ const clip = (text: string, max: number) =>
 
 const openVisit = (run: Run) =>
   run.visits.filter((v) => !v.superseded).at(-1) ?? undefined;
+
+/** The outcomes a person may switch their answer to, with what each means. */
+function changeOptions(step: ReturnType<typeof stepOf>) {
+  return step ? { change: step.outcomes.map((name) => ({ name, ...(step.outcomeNotes?.[name] && { note: clip(step.outcomeNotes[name], 280) }) })) } : {};
+}
 
 function stepOf(session: Session, run: Run, visit: Visit) {
   return session.definitions[run.file]?.steps.find((s) => s.id === visit.step);
@@ -203,6 +208,9 @@ function visitDTO(db: DatabaseSync, project: string, session: Session, run: Run,
           relay: visit.answer.relay && clip(visit.answer.relay, 120),
           at: visit.answer.at,
           review: answerReviewDTO(db, project, visit),
+          ...(visit.answer.replaces && { replaced: { outcome: visit.answer.replaces.outcome, at: visit.answer.replaces.at } }),
+          // The person may still change it: what they can choose instead.
+          ...(changeable(session, run, visit) && changeOptions(stepOf(session, run, visit))),
           question: (() => {
             const asked = visit.waits?.findLast((w) => w.until === visit.answer!.at)?.question;
             return asked ? prose(asked, figuresOf(db, run, n, visit)) : undefined;

@@ -113,6 +113,8 @@ export interface Answer {
   via: "viewer" | "relay";
   relay?: string;
   at: string;
+  /** The answer this one replaced, when the person changed their answer. */
+  replaces?: Answer;
 }
 
 export interface Visit {

@@ -35,7 +35,7 @@ import { display } from "./display.js";
 import { projectRoot } from "./project.js";
 import { Library, workflowDescription } from "./markdown.js";
 import { unreachedBindings } from "./reachability.js";
-import { answer, judgements, openDecision, QUESTION_LIMIT, reviewItems } from "./decisions.js";
+import { answer, changeAnswer, judgements, openDecision, QUESTION_LIMIT, reviewItems } from "./decisions.js";
 import { WorkflowCatalog } from "./viewer/catalog.js";
 import {
   destination,
@@ -98,6 +98,8 @@ const help = `overmAInd · follow a Markdown workflow
                                    Pass on a person's answer to a decision they gave elsewhere
   answer RUN VISIT --verdicts JSON [--words TEXT] --relay WHERE
                                    Pass on a person's review: {"items":[{"id","verdict","comment"}]}
+  answer RUN VISIT --change --outcome NAME [--words TEXT] --relay WHERE
+                                   Pass on a person changing their answer before the next step finishes
   history RUN                      Inspect visits, child IDs and routes
   cancel RUN                       End a root run and retain its history
   prune --before YYYY-MM-DD [--apply]
@@ -197,7 +199,7 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
       "review",
     ],
   },
-  answer: { min: 2, max: 2, flags: ["outcome", "verdicts", "words", "relay", "asked"] },
+  answer: { min: 2, max: 2, flags: ["outcome", "verdicts", "words", "relay", "asked", "change"] },
   done: {
     min: 2,
     max: 2,
@@ -242,6 +244,7 @@ const OPTIONS = {
   question: { type: "string" },
   review: { type: "string" },
   verdicts: { type: "string" },
+  change: { type: "boolean" },
   words: { type: "string" },
   relay: { type: "string" },
   asked: { type: "string" },
@@ -365,6 +368,7 @@ function main() {
     "--question and --review are answered in the viewer; a wait with --action-url is answered in its tool.");
   const question = values.question === undefined ? undefined : text(values.question, "question", QUESTION_LIMIT);
   requireThat(cmd !== "answer" || Boolean(values.outcome) !== Boolean(values.verdicts), "Supply --outcome with the person's answer, or --verdicts for a review.");
+  requireThat(!values.change || (cmd === "answer" && values.outcome), "--change takes the person's new --outcome.");
   const reviewKind = values.review === undefined ? undefined : registry(root).reviews.get(values.review);
   requireThat(values.review === undefined || reviewKind, "No enabled extension offers the review kind " + values.review + ". See overmaind extensions list.");
   requireThat(!values.clear || !(values.reason !== undefined || values.processing || values.approval || values.question !== undefined || values["action-url"] || reference),
@@ -832,7 +836,11 @@ function main() {
               fresh = yield* attempt(() => answer(session, args[1], { ...common, outcome: decided.outcome, result: decided.result, review }));
             } else fresh = yield* attempt(() => answer(session, args[1], { ...common, outcome: "", review }));
           } else
-            fresh = yield* attempt(() => answer(session, args[1], { ...common, outcome: values.outcome! }));
+            fresh = yield* attempt(() =>
+              values.change
+                ? changeAnswer(session, args[1], { ...common, outcome: values.outcome! })
+                : answer(session, args[1], { ...common, outcome: values.outcome! }),
+            );
           if (fresh) yield* advance(session);
           result = { answered: fresh, ...view(session) };
         } else {

@@ -486,6 +486,43 @@ test("a person answers a decision in the viewer and the next agent receives thei
   assert.deepEqual(next.previous, { words: "Drop the towers." });
 });
 
+test("a person changes an answer until the step after it finishes", async (t) => {
+  const { project, cli, viewer } = await fixture(t);
+  await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);
+  const work = await cli("start", "plan");
+  await cli("wait", work.run, work.visit, "--claim=" + work.claim, "--reason", "Approve the stage plan", "--approval");
+  const base = await viewer();
+  const token = /name="overmaind-token" content="([^"]+)"/.exec(await (await fetch(base)).text())[1];
+  const post = (n, body) =>
+    fetch(new URL("/api/runs/" + work.run + "/visits/" + n + "/answer", base), { method: "POST", headers: { "Content-Type": "application/json", "X-Overmaind-Token": token }, body: JSON.stringify(body) })
+      .then(async (res) => ({ status: res.status, body: await res.json() }));
+  const visits = async () => (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits;
+  const { asked } = (await visits())[0].decision;
+  // A misclick: the person meant to send the work back.
+  assert.equal((await post(1, { outcome: "accepted", words: "This is wrong.", asked })).status, 200);
+  let [first, build] = await visits();
+  assert.equal(build.step, "build");
+  assert.deepEqual(first.answer.change, [{ name: "accepted" }, { name: "revise" }]);
+  // The agent building has taken the work; the change still sets it aside.
+  const builder = await cli("resume", work.run);
+  assert.equal(builder.step, "build");
+  const stale = await post(1, { outcome: "revise", words: "This is wrong.", asked: "2000-01-01T00:00:00.000Z", change: true });
+  assert.equal(stale.status, 409, JSON.stringify(stale.body));
+  assert.deepEqual(await post(1, { outcome: "revise", words: "This is wrong.", asked: first.answer.at, change: true }), { status: 200, body: { answered: true } });
+  [first, build] = await visits();
+  assert.equal(first.outcome, "revise");
+  assert.deepEqual([first.answer.via, first.answer.replaced.outcome], ["viewer", "accepted"]);
+  assert.equal(build.superseded, true);
+  await assert.rejects(cli("done", work.run, builder.visit, "--claim", builder.claim), (e) => /STALE_VISIT|no longer current/.test(e.stdout + e.message));
+  const again = await cli("resume", work.run);
+  assert.equal(again.step, "propose");
+  assert.deepEqual(again.previous, { words: "This is wrong." });
+  // Once the step after it finishes, the answer stands.
+  await cli("done", work.run, again.visit, "--claim", again.claim, "--outcome", "accepted");
+  assert.equal((await visits())[0].answer.change, undefined);
+  await assert.rejects(cli("answer", work.run, work.visit, "--change", "--outcome", "accepted", "--relay", "chat"), (e) => /can no longer be changed/.test(e.stdout + e.message));
+});
+
 test("a question shows the images its Markdown names, with no extension", async (t) => {
   const { project, cli, viewer } = await fixture(t);
   await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);

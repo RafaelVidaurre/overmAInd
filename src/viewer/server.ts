@@ -213,16 +213,17 @@ export function startViewer(options: ViewerOptions) {
     });
     req.on("end", () => {
       if (size > ANSWER_BODY_LIMIT) return json(res, 413, { error: "TOO_LARGE", message: "Shorten your words." });
-      let body: { outcome?: unknown; review?: unknown; words?: unknown; asked?: unknown };
+      let body: { outcome?: unknown; review?: unknown; words?: unknown; asked?: unknown; change?: unknown };
       try {
         body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
         return json(res, 400, { error: "INVALID", message: "Expected a JSON answer." });
       }
-      const { outcome, review, words, asked } = body ?? {};
+      const { outcome, review, words, asked, change } = body ?? {};
       if (
         (typeof outcome !== "string") === (review === undefined) ||
         typeof asked !== "string" ||
+        (change !== undefined && (change !== true || typeof outcome !== "string")) ||
         (words !== undefined && typeof words !== "string")
       )
         return json(res, 400, { error: "INVALID", message: "Choose an answer." });
@@ -235,6 +236,7 @@ export function startViewer(options: ViewerOptions) {
       if (!found) return json(res, 404, { error: "NOT_FOUND", message: "Unknown visit in this project." });
       const args = [CLI, "answer", found.root, found.visit, review === undefined ? "--outcome=" + outcome : "--verdicts=" + JSON.stringify(review), "--asked=" + asked, "--project=" + found.checkout, "--json"];
       if (words?.trim()) args.push("--words=" + words);
+      if (change === true) args.push("--change");
       execFile(
         process.execPath,
         args,

@@ -137,7 +137,7 @@ function finishVisit(
   if (wait && !wait.until) wait.until = visit.ended;
 }
 
-function retire(session: Session, run: Run) {
+export function retire(session: Session, run: Run) {
   run.superseded = true;
   for (const v of run.visits)
     for (const id of v.children) retire(session, session.runs[id]);

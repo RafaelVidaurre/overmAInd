@@ -1,9 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ReviewKind } from "./extensions.js";
-import { worklist } from "./frontier.js";
-import { fields, Problem, requireThat, type Answer, type Json, type PublicationRef, type Session, type Visit } from "./model.js";
+import { live, worklist } from "./frontier.js";
+import { destination, fields, Problem, requireThat, type Answer, type Json, type PublicationRef, type Run, type Session, type Visit } from "./model.js";
 import { publicationMetadata, publicId } from "./publications.js";
-import { report } from "./run.js";
+import { report, retire } from "./run.js";
 
 export const WORDS_LIMIT = 4000;
 export const QUESTION_LIMIT = 20000;
@@ -158,6 +158,63 @@ export function answer(session: Session, visitId: string, input: AnswerInput): b
   };
   const reported = fields(input.result) ? input.result : {};
   report(session, visit.id, input.outcome, words ? { ...reported, words } : reported);
+  visit.leftUnclaimed = true;
+  return true;
+}
+
+/**
+ * Whether a person's answer can still be changed: it chose one outcome (a
+ * review's verdicts belong to its extension), and nothing after it has
+ * finished, so the work it led to has not started to depend on it.
+ */
+export function changeable(session: Session, run: Run, visit: Visit): boolean {
+  if (session.finished || run.superseded || run.outputs || visit.superseded || !visit.answer || visit.answer.review || !visit.ended) return false;
+  const visits = live(run);
+  const at = visits.indexOf(visit);
+  return at >= 0 && visits.slice(at + 1).every((v) => !v.ended && v.children.every((id) => !live(session.runs[id]).some((c) => c.ended)));
+}
+
+/**
+ * Change a person's answer: the visits it led to are set aside, kept in the
+ * history, and the run goes on from the new outcome. The earlier answer is
+ * kept on the new one.
+ */
+export function changeAnswer(session: Session, visitId: string, input: AnswerInput): boolean {
+  const words = input.words?.trim() || undefined;
+  requireThat(!words || words.length <= WORDS_LIMIT, "Keep the words under " + WORDS_LIMIT + " characters.");
+  requireThat(input.via !== "relay" || input.relay?.trim(), "Name where the person answered with --relay.");
+  const run = Object.values(session.runs).find((r) => !r.superseded && r.visits.some((v) => v.id === visitId && !v.superseded));
+  const visit = run?.visits.find((v) => v.id === visitId && !v.superseded);
+  if (!run || !visit?.answer) throw new Problem("NOT_ANSWERED", "This decision has no answer to change.");
+  if (input.asked && input.asked !== visit.answer.at)
+    throw new Problem("STALE_DECISION", "The answer changed after it was shown. Read it again before changing it.");
+  if (visit.answer.outcome === input.outcome && visit.answer.words === words) return false;
+  requireThat(!visit.answer.review, "A review's verdicts are recorded by its extension and cannot be changed here.");
+  if (!changeable(session, run, visit))
+    throw new Problem("ANSWER_SETTLED", "The work after this answer has finished, so it can no longer be changed.");
+  const flow = session.definitions[run.file];
+  const step = flow.steps.find((s) => s.id === visit.step);
+  requireThat(step, "This step is no longer in the workflow.");
+  requireThat(step.outcomes.includes(input.outcome), "Answer with one of: " + step.outcomes.join(", "));
+  const at = new Date().toISOString();
+  const visits = live(run);
+  for (const later of visits.slice(visits.indexOf(visit) + 1)) {
+    if (later.owner) (session.displaced ??= []).push({ run: run.id, visit: later.id });
+    later.superseded = at;
+    for (const id of later.children) retire(session, session.runs[id]);
+  }
+  visit.answer = {
+    outcome: input.outcome,
+    ...(words && { words }),
+    via: input.via,
+    ...(input.via === "relay" && { relay: input.relay!.trim() }),
+    at,
+    replaces: visit.answer,
+  };
+  visit.outcome = input.outcome;
+  visit.result = words ? { words } : {};
+  visit.next = destination(flow, step, input.outcome);
+  visit.ended = at;
   visit.leftUnclaimed = true;
   return true;
 }

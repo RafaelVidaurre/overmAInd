@@ -120,7 +120,14 @@ export interface VisitDTO {
     };
   };
   /** A person's recorded answer. */
-  answer?: { outcome: string; words?: string; via: "viewer" | "relay"; relay?: string; at: string; question?: BlockDTO[]; review?: { kind: string; items: { label: string; verdict: string; verdictLabel: string; comment?: string }[] } };
+  answer?: {
+    outcome: string; words?: string; via: "viewer" | "relay"; relay?: string; at: string; question?: BlockDTO[];
+    review?: { kind: string; items: { label: string; verdict: string; verdictLabel: string; comment?: string }[] };
+    /** The answer this one replaced. */
+    replaced?: { outcome: string; at: string };
+    /** Present while the person may still change the answer: the outcomes to choose from. */
+    change?: { name: string; note?: string }[];
+  };
   waits: number;
   checkFailures: number;
   children: string[];
