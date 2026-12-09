@@ -1,3 +1,4 @@
+import { workflowDescription } from "../markdown.js";
 import { destination, type Workflow } from "../model.js";
 import type { EdgeDTO, StartDTO, StepDTO, WorkflowDTO } from "./dto.js";
 import { lead } from "./prose.js";
@@ -163,7 +164,7 @@ function storedDTO(flow: Workflow): WorkflowDTO {
     iconColor: flow.iconColor,
     categories: flow.categories,
     internal: flow.internal,
-    description: flow.description,
+    description: workflowDescription(flow.description),
     steps: flow.steps.map(stepDTO),
     edges: edges(flow),
     starts: startsDTO(flow),

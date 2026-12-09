@@ -283,7 +283,7 @@ export class WorkflowCatalog {
         iconColor: flow.iconColor,
         categories: flow.categories,
         internal: flow.internal,
-        description: prose(flow.description),
+        description: prose(graph.description),
         inputs: flow.inputs.map((name) => ({
           name,
           description: flow.inputNotes?.[name] ?? null,

@@ -585,6 +585,10 @@ inputs: [topic]
 outputs: {notes: $steps.write.notes}
 \`\`\`
 
+\`\`\`extension-settings
+internal: metadata
+\`\`\`
+
 ## Gather
 
 1. Read the log.
@@ -675,6 +679,8 @@ test("a project without runs lists and explains its workflows without creating s
   const notes = list.find((w) => w.name === "notes");
   assert.equal(notes.title, "Write notes");
   assert.equal(notes.summary, "Draft notes, then review them. See the guide or this file.");
+  const listed = (await cli("list")).find((w) => w.name === "notes");
+  assert.equal(listed.description, "Draft **notes**, then review them. See [the guide](https://example.com/guide) or [this file](./asset.md).");
   assert.deepEqual(notes.inputs, ["topic"]);
   assert.match(list.find((w) => w.name === "broken").problem, /unknown destination #nowhere/);
   assert.match(list.find((w) => w.name === "orphan").problem, /^Missing file \.overmaind\/workflows\/missing\.md$/);
@@ -701,6 +707,7 @@ test("a project without runs lists and explains its workflows without creating s
   assert.deepEqual(verify.instructions, []);
   // Raw HTML is carried as text, and only web links stay links.
   assert.ok(write.instructions[0].c.some((n) => n.t === "code" && n.v === "<script>"));
+  assert.deepEqual(body.description.map((block) => block.t), ["p"]);
   const links = body.description[0].c.filter((n) => n.t === "link");
   assert.deepEqual(links.map((l) => l.href), ["https://example.com/guide", null]);
   assert.ok(body.edges.some((e) => e.from === "review" && e.to === "write" && e.loop));

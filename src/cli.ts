@@ -32,7 +32,7 @@ import {
 import { storage } from "./storage-format.js";
 import { display } from "./display.js";
 import { projectRoot } from "./project.js";
-import { Library } from "./markdown.js";
+import { Library, workflowDescription } from "./markdown.js";
 import { WorkflowCatalog } from "./viewer/catalog.js";
 import {
   destination,
@@ -375,7 +375,7 @@ function main() {
               name,
               file,
               title: f.title,
-              description: f.description,
+              description: workflowDescription(f.description),
               categories: f.categories,
               internal: f.internal,
               inputs: f.inputs.map((input) => ({

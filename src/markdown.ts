@@ -88,6 +88,19 @@ function object(value: unknown, label: string): Fields {
   return value;
 }
 
+const markdownText = (source: string, nodes: RootContent[]) =>
+  nodes
+    .map((node) =>
+      source.slice(node.position!.start.offset, node.position!.end.offset),
+    )
+    .join("\n\n");
+
+/** Present the introduction without top-level code blocks owned by extensions. */
+export function workflowDescription(source: string): string {
+  const prose = markdown.parse(source).children.filter((node) => node.type !== "code");
+  return markdownText(source, prose);
+}
+
 function doc(source: string) {
   const nodes = markdown.parse(source).children;
   requireThat(
@@ -100,12 +113,7 @@ function doc(source: string) {
     !nodes.slice(1).some((n) => n.type === "heading" && n.depth === 1),
     "Use a single # title.",
   );
-  const text = (nodes: RootContent[]) =>
-    nodes
-      .map((n) =>
-        source.slice(n.position!.start.offset, n.position!.end.offset),
-      )
-      .join("\n\n");
+  const text = (nodes: RootContent[]) => markdownText(source, nodes);
   return { nodes: nodes.slice(1), title, text };
 }
 
