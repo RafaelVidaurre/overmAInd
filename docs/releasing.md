@@ -9,6 +9,10 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.21.0
+
+Install the matching CLI and skills, then restart the viewer. Storage format and claims are unchanged. A decision in the viewer now takes two steps: the person chooses an outcome, then sends it, so a click on an outcome or a key on a focused button no longer answers. Until the step after an answer finishes, the person can change it from the answered visit, and an agent can relay a change with `answer RUN VISIT --change --outcome NAME --relay WHERE`. The visits the earlier answer led to are set aside, an agent holding one is told so on its next command, and the visit keeps the earlier answer under `answer.replaces`. A review's verdicts cannot be changed this way. Rolling back to 0.20.1 keeps every run readable; it shows the latest answer and ignores `replaces`.
+
 ## Upgrading to 0.20.1
 
 Install the matching CLI and skills, then restart the viewer. Storage format and claims are unchanged. Before 0.20.1, a visit still open when its step was reworded took the new wording but kept a record of the old one, so the next edit to any workflow in the project set that visit aside as changed work, with the visits after it and the runs it called. 0.20.1 records the new wording, and on the first edit after upgrading it repairs live visits that took a rewording this way, so they stand. Work already set aside stays in the history; continue those runs from where they now are. Rolling back to 0.20.0 keeps every run readable and brings the problem back.

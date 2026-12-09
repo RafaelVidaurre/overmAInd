@@ -1,6 +1,6 @@
 {
   "name": "overmaind",
-  "version": "0.20.1",
+  "version": "0.21.0",
   "description": "Follow composable Markdown workflows from the terminal.",
   "type": "module",
   "bin": {
