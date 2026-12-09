@@ -9,6 +9,10 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.19.0
+
+Install the matching CLI and skills, then restart the viewer. Storage, claims and runs are unchanged. A question can show MP4 and WebM clips with `![caption](clip.mp4)`, and a result type that lists the new `video` presentation has its MP4 and WebM artifacts played on the visit and judged as review items. Files a question shows are no longer review items: a review asked with a question that shows files has fewer items after the upgrade. A viewer page loaded before the restart, or an agent relaying verdicts that include such a file, gets "Judge only the items on this step"; reload the page, or relay verdicts for the listed items only. Rolling back to 0.18.1 keeps every run readable: it offers clips as downloads and shows a clip in a question as its caption in brackets.
+
 ## Upgrading to 0.18.1
 
 Install the matching CLI and skills, then restart the viewer. Nothing else changed: the review's row for marking the items left shows its buttons instead of their names as text.

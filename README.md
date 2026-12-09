@@ -7,19 +7,19 @@ overmAInd is a local CLI for following workflows written in Markdown. An agent i
 With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install the current release:
 
 ```sh
-npx skills add RafaelVidaurre/overmAInd@v0.18.1
+npx skills add RafaelVidaurre/overmAInd@v0.19.0
 ```
 
 Select `overmaind-author`, `overmaind-run`, or both, and choose your agent. Then ask **“Use overmaind-author to create a draft workflow”** or **“Use overmaind-run to follow the draft workflow.”** Each skill includes the built CLI. The first invocation can fetch runtime dependencies into npm's cache. Workflows and run state belong to the project where the agent runs the command.
 
-You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.18.1.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
+You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.19.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
 
 ### Standalone terminal command
 
 To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global https://github.com/RafaelVidaurre/overmaind/releases/download/v0.18.1/overmaind-0.18.1.tgz
+npm install --global https://github.com/RafaelVidaurre/overmaind/releases/download/v0.19.0/overmaind-0.19.0.tgz
 overmaind --version
 ```
 
@@ -30,7 +30,7 @@ Choose a tag from the [release notes](https://github.com/RafaelVidaurre/overmAIn
 
 Each installed skill runs a release-specific CLI archive so npm caches different releases separately. Use its documented command prefix with `--version` to see the active runtime. `overmaind --version` reports the standalone executable on your PATH. Restart a running viewer after updating it, then refresh any open viewer tabs.
 
-Version 0.18.1 can resume runs created by 0.1.0 through 0.17.0, including outstanding visit claims. Upgrading from 0.5.0 or later keeps storage format 3. For older versions, stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
+Version 0.19.0 can resume runs created by 0.1.0 through 0.18.1, including outstanding visit claims. Upgrading from 0.5.0 or later keeps storage format 3. For older versions, stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
 
 ## Use it in your project
 
@@ -231,7 +231,7 @@ A step can ask a person to decide. The agent waits with the question in Markdown
 overmaind wait RUN VISIT --claim KEY --reason "Approve the stage plan" --question @plan.md
 ```
 
-Files in the question are shown with it: `![Noise map](noise-map.png)` publishes that file from the project, relative to the question file, and draws it where it appears, with its alt text as the caption. PNG, JPEG and WebP images open full size, and images on one line form a gallery. A self-contained GLB model turns in the 3D viewer, and WAV, MP3 and Ogg audio plays. No extension is needed. The viewer shows the question with one button for each of the step's outcomes and a box for the person's own words. The answer finishes the visit with the chosen outcome and `{"words": "..."}` as its result, so the next step can bind `$last.words`. The agent that asked keeps no hold on the visit: the next agent visit stays available for `resume`. `--approval` without `--question` still asks a decision whose question is the reason. When a person answers somewhere else, an agent passes the answer on and says where:
+Files in the question are shown with it: `![Noise map](noise-map.png)` publishes that file from the project, relative to the question file, and draws it where it appears, with its alt text as the caption. PNG, JPEG and WebP images open full size, and images on one line form a gallery. A self-contained GLB model turns in the 3D viewer, WAV, MP3 and Ogg audio plays, and MP4 and WebM clips play on a loop. No extension is needed. The viewer shows the question with one button for each of the step's outcomes and a box for the person's own words. The answer finishes the visit with the chosen outcome and `{"words": "..."}` as its result, so the next step can bind `$last.words`. The agent that asked keeps no hold on the visit: the next agent visit stays available for `resume`. `--approval` without `--question` still asks a decision whose question is the reason. When a person answers somewhere else, an agent passes the answer on and says where:
 
 ```sh
 overmaind answer RUN VISIT --outcome revise --words "Drop the props stage" --relay "chat with the producer"
