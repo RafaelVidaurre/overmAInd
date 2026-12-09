@@ -217,13 +217,28 @@ Runs live in a project-specific SQLite database under `$XDG_STATE_HOME/overmaind
 
 ## Handoff and recovery
 
-A **visit ID** identifies work in history. Its **claim** lets one worker report that work. Use the command arguments returned in the JSON reply. Inspection through `status`, `history`, and the viewer is read-only. Competing resumes either receive distinct visits permitted by a fork or get `busy`.
+A **visit ID** identifies work in history. Its **claim** lets one worker report that work. Use the command arguments returned in the JSON reply. Inspection through `status`, `history`, and the viewer is read-only, except that a person can answer a decision in the viewer. Competing resumes either receive distinct visits permitted by a fork or get `busy`.
 
 To hand off, release the visit with a short note describing completed work and artifact locations. A fresh agent calls `resume RUN` on the same machine in the same project. With a custom state directory, pass its location as well. If a process disappears holding a visit, confirm it stopped, inspect `status RUN`, then use `resume RUN --takeover OWNERSHIP --note TEXT`. The previous capability is immediately fenced. An edit that displaces assigned work also requires acknowledgment or takeover. Repeating external side effects is the worker's responsibility; consult the handoff and history first.
 
 Each visit carries its own claim, including a second visit to the same step after a loop. A repeated successful submission recovers its continuation if that grant is still current. Claims have no clock-based expiry.
 
-## Results and human review
+## Decisions and human review
+
+A step can ask a person to decide. The agent waits with the question in Markdown:
+
+```sh
+overmaind wait RUN VISIT --claim KEY --reason "Approve the stage plan" --question @plan.md
+```
+
+The viewer shows the question with the step's outcomes as choices and a box for the person's own words. The answer finishes the visit with the chosen outcome and `{"words": "..."}` as its result, so the next step can bind `$last.words`. The agent that asked keeps no hold on the visit: the next agent visit stays available for `resume`. `--approval` without `--question` still asks a decision whose question is the reason. When a person answers somewhere else, an agent passes the answer on and says where:
+
+```sh
+overmaind answer RUN VISIT --outcome revise --words "Drop the props stage" --relay "chat with the producer"
+```
+
+The viewer accepts answers only from the page it served, so another web page cannot answer for you. It hands the answer to the CLI in the checkout that owns the run. overmAInd does not identify people: an answer given in the viewer counts as the person at that viewer.
+
 
 An integration can publish specific files on a visit. The run diagram displays a thumbnail when a result has an image or model preview. Open it to inspect the recorded revision. A parent workflow can show a thumbnail from a child, and selecting it opens the child visit that supplied it.
 
@@ -240,7 +255,7 @@ The integration keeps the claim in its local service, retries delivery if interr
 
 Run `overmaind viewer` and open the printed URL. **Runs** (`#/runs`) puts decisions, released steps and blocked runs first, then open runs, then earlier runs. **Workflows** (`#/workflows`) lists every workflow once with its icon and categories. Filter by category (`#/workflows/category/NAME`) or search. Workflows marked `internal: true` sit under Internal workflows; any other workflow is listed whether or not something calls it. "Customize icons and categories" on that page, and on each workflow's details, shows the lines to add and the available icons and colors. The bare URL opens Runs, or Workflows before the first run. A review with a linked action opens directly in the tool that requested it.
 
-When a step needs a person's approval, the agent can run `overmaind wait RUN VISIT --claim KEY --approval --reason TEXT`. Include an action URL when the person can make that decision in a tool. When an external tool confirms a job is executing, use `wait --processing` with its description. Use `wait --clear` when the dependency resolves and work on the same step continues. An agent that releases a step leaves it available for a successor. A claim identifies its owner until completion, release, or takeover.
+When a step needs a person's decision, the agent can run `overmaind wait RUN VISIT --claim KEY --reason TEXT --question @FILE`, described under [Decisions and human review](#decisions-and-human-review). Include an action URL instead when the person makes that decision in a tool. When an external tool confirms a job is executing, use `wait --processing` with its description. Use `wait --clear` when the dependency resolves and work on the same step continues. An agent that releases a step leaves it available for a successor. A claim identifies its owner until completion, release, or takeover.
 
 Open a workflow to explore its diagram before starting a run. Steps a run takes only one of, such as making an image or reviewing one the person supplied, sit side by side when they lead to the same step. Select a start to see what happens first and what you supply; its input names and `overmaind start` command are one disclosure away. Any discoverable workflow can be started this way, including one that other workflows call. Select a step to see what it does or runs, what each outcome means, and where it leads. Point at a route to highlight where it leaves and where it lands, with the meaning of its outcomes. Colors follow the graph and the run, not outcome names: a selected step has a heavy ring, a route back to an earlier step is dashed amber, and routes a run took are heavier. The Key on the diagram explains each mark. The step's outcome rows highlight the same routes from the keyboard or a touch screen. An outcome label repeated on many routes, such as one fallback from every step, is drawn once. Return keys, the file and its revision sit under Technical details.
 
@@ -248,7 +263,7 @@ Open a run to see its current work, the route it took, and recent history. Route
 
 Runs are stored per checkout, and one viewer shows the runs of every git worktree of its project's repository. A run started in another worktree is tagged with that worktree's branch, and its page draws the workflow as that run recorded it. Workflows and Reusable steps come from the viewer's own checkout. Worktrees added or removed while the viewer runs appear or drop out within seconds.
 
-The viewer follows changes to workflow Markdown and local run state while agents work. Browsing is read-only. See `overmaind viewer --help` for binding and reverse-proxy options.
+The viewer follows changes to workflow Markdown and local run state while agents work. Browsing is read-only; answering a decision is the one change a person can make there. See `overmaind viewer --help` for binding and reverse-proxy options.
 
 ## Agent skills
 

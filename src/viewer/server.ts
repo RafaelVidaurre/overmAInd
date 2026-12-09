@@ -1,4 +1,7 @@
+import { execFile } from "node:child_process";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   createServer,
   type IncomingMessage,
@@ -23,6 +26,9 @@ const TYPES: Record<string, string> = {
   "icon.svg": "image/svg+xml",
 };
 const ATTACHMENT_ROUTE = /^\/api\/runs\/([a-f0-9-]+)\/visits\/([1-9]\d*)\/attachments(?:\/([a-f0-9]{64})\/(thumbnail|(?:0|[1-9]\d*)\/content))?$/;
+const ANSWER_ROUTE = /^\/api\/runs\/([a-f0-9-]+)\/visits\/([1-9]\d*)\/answer$/;
+const ANSWER_BODY_LIMIT = 16 * 1024;
+const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
 const MAX_STREAMS = 32;
 const POLL_MS = 400;
 const HEARTBEAT_MS = 15000;
@@ -64,6 +70,11 @@ export function startViewer(options: ViewerOptions) {
   const assets = new Map<string, Buffer>();
   for (const name of Object.keys(TYPES))
     assets.set(name, readFileSync(new URL(name, ASSETS)));
+  // A person answers decisions from the page this server sent. The page
+  // carries a token minted at start; another site can neither read the page
+  // nor send the token, so it cannot answer for them.
+  const token = randomBytes(24).toString("base64url");
+  const page = Buffer.from(assets.get("index.html")!.toString("utf8").replace("__OVERMAIND_TOKEN__", token));
 
   // Requests must name this server, so a page on another origin cannot read
   // the API through DNS rebinding.
@@ -178,16 +189,84 @@ export function startViewer(options: ViewerOptions) {
     return send(res, range ? 206 : 200, bytes ?? "", inline ? mediaType : "application/octet-stream", headers);
   };
 
+  const sameToken = (value: string | string[] | undefined) => {
+    const given = Buffer.from(typeof value === "string" ? value : "");
+    const expected = Buffer.from(token);
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  };
+
+  // The CLI stays the only writer: the viewer passes the person's answer to
+  // it, in the checkout that owns the run, and reports what it said.
+  const answer = (req: IncomingMessage, res: ServerResponse, match: RegExpExecArray) => {
+    const origin = req.headers.origin;
+    if (
+      !sameToken(req.headers["x-overmaind-token"]) ||
+      (origin !== undefined && hostname(URL.parse(origin)?.host) !== hostname(req.headers.host)) ||
+      !/^application\/json\b/.test(req.headers["content-type"] ?? "")
+    )
+      return json(res, 403, { error: "FORBIDDEN", message: "Reload the page and answer again." });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= ANSWER_BODY_LIMIT) chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (size > ANSWER_BODY_LIMIT) return json(res, 413, { error: "TOO_LARGE", message: "Shorten your words." });
+      let body: { outcome?: unknown; words?: unknown; asked?: unknown };
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        return json(res, 400, { error: "INVALID", message: "Expected a JSON answer." });
+      }
+      const { outcome, words, asked } = body ?? {};
+      if (typeof outcome !== "string" || typeof asked !== "string" || (words !== undefined && typeof words !== "string"))
+        return json(res, 400, { error: "INVALID", message: "Choose an outcome." });
+      let found;
+      try {
+        found = reader.locate(match[1], parseInt(match[2], 10));
+      } catch {
+        found = undefined;
+      }
+      if (!found) return json(res, 404, { error: "NOT_FOUND", message: "Unknown visit in this project." });
+      const args = [CLI, "answer", found.root, found.visit, "--outcome=" + outcome, "--asked=" + asked, "--project=" + found.checkout, "--json"];
+      if (words?.trim()) args.push("--words=" + words);
+      execFile(
+        process.execPath,
+        args,
+        { env: { ...process.env, OVERMAIND_ANSWERED_IN: "viewer" }, timeout: 60000, maxBuffer: 1024 * 1024 },
+        (error, stdout, stderr) => {
+          let out: { error?: string; message?: string; answered?: boolean } = {};
+          try {
+            out = JSON.parse(stdout || stderr);
+          } catch {
+            out = { error: "ERROR", message: error?.message ?? "The answer could not be recorded." };
+          }
+          poll();
+          if (out.error)
+            return json(res, out.error === "INVALID" ? 400 : 409, { error: out.error, message: out.message });
+          return json(res, 200, { answered: out.answered === true });
+        },
+      );
+    });
+  };
+
   const handle = (req: IncomingMessage, res: ServerResponse) => {
     const host = hostname(req.headers.host);
     if (!host || !allowed.has(host))
       return json(res, 421, { error: "MISDIRECTED", message: "Unknown host." });
+    if (req.method === "POST") {
+      const path = new URL(req.url ?? "/", "http://viewer.invalid").pathname;
+      const match = ANSWER_ROUTE.exec(path);
+      if (match) return answer(req, res, match);
+      return send(res, 405, "", "text/plain", { Allow: "GET, HEAD" });
+    }
     if (req.method !== "GET" && req.method !== "HEAD")
       return send(res, 405, "", "text/plain", { Allow: "GET, HEAD" });
     try {
       const path = new URL(req.url ?? "/", "http://viewer.invalid").pathname;
       if (path === "/" || path === "/index.html")
-        return send(res, 200, assets.get("index.html")!, TYPES["index.html"]);
+        return send(res, 200, page, TYPES["index.html"]);
       if (path.startsWith("/assets/")) {
         const name = path.slice("/assets/".length);
         const body = assets.get(name);

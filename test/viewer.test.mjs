@@ -429,6 +429,76 @@ test("the extensions page lists what each enabled extension adds and reports eac
   assert.deepEqual(body.problems, []);
 });
 
+const PLAN = `# Plan the stages
+
+## Propose
+
+Propose the optional stages, then ask the person.
+
+| Outcome | Next step |
+| --- | --- |
+| \`accepted\` | [Build](#build) |
+| \`revise\` | [Propose](#propose) |
+
+## Build
+
+Build what was approved.
+`;
+
+test("a person answers a decision in the viewer and the next agent receives their words", async (t) => {
+  const { project, cli, viewer } = await fixture(t);
+  await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);
+  const work = await cli("start", "plan");
+  await writeFile(join(project, "plan.md"), "| Stage | Run? |\n| --- | --- |\n| Towers | yes |\n");
+  await cli("wait", work.run, work.visit, "--claim=" + work.claim, "--reason", "Approve the stage plan", "--question", "@plan.md");
+  const base = await viewer();
+  const run = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0];
+  const { decision } = run.visits[0];
+  assert.deepEqual(decision.outcomes, [{ name: "accepted" }, { name: "revise" }]);
+  assert.equal(decision.question[0].t, "table");
+  const page = await (await fetch(base)).text();
+  const token = /name="overmaind-token" content="([^"]+)"/.exec(page)[1];
+  assert.ok(token.length > 20 && !page.includes("__OVERMAIND_TOKEN__"));
+  const url = new URL("/api/runs/" + work.run + "/visits/1/answer", base);
+  const post = (body, headers = {}) =>
+    fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Overmaind-Token": token, ...headers }, body: JSON.stringify(body) })
+      .then(async (res) => ({ status: res.status, body: await res.json() }));
+  const asked = decision.asked;
+  // Another page cannot answer: it has no token, or names itself as another origin.
+  assert.equal((await post({ outcome: "accepted", asked }, { "X-Overmaind-Token": "nope" })).status, 403);
+  assert.equal((await post({ outcome: "accepted", asked }, { Origin: "https://evil.example" })).status, 403);
+  assert.equal((await post({ outcome: "accepted", asked: "2000-01-01T00:00:00.000Z" })).status, 409);
+  assert.equal((await post({ outcome: "maybe", asked })).status, 400);
+  const sent = await post({ outcome: "revise", words: "Drop the towers.", asked });
+  assert.deepEqual(sent, { status: 200, body: { answered: true } });
+  assert.deepEqual((await post({ outcome: "revise", words: "Drop the towers.", asked })).body, { answered: false });
+  assert.equal((await post({ outcome: "accepted", asked })).status, 409);
+
+  const after = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0];
+  assert.equal(after.visits[0].outcome, "revise");
+  assert.equal(after.visits[0].decision, undefined);
+  assert.equal(after.visits[0].answer.words, "Drop the towers.");
+  assert.equal(after.visits[0].answer.via, "viewer");
+  assert.equal(after.visits[0].answer.question[0].t, "table");
+  // The agent that asked holds nothing now; the next agent picks up the revision.
+  const next = await cli("resume", work.run);
+  assert.equal(next.step, "propose");
+  assert.deepEqual(next.previous, { words: "Drop the towers." });
+});
+
+test("an agent passes on an answer given elsewhere and says where", async (t) => {
+  const { project, cli } = await fixture(t);
+  await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);
+  const work = await cli("start", "plan");
+  await cli("wait", work.run, work.visit, "--claim=" + work.claim, "--reason", "Approve the plan", "--approval");
+  await assert.rejects(cli("answer", work.run, work.visit, "--outcome", "accepted"), /--relay/);
+  const done = await cli("answer", work.run, work.visit, "--outcome", "accepted", "--relay", "Notifai question");
+  assert.equal(done.answered, true);
+  await assert.rejects(cli("answer", work.run, work.visit, "--outcome", "revise", "--relay", "chat"), /already has an answer/);
+  const next = await cli("resume", work.run);
+  assert.equal(next.step, "build");
+});
+
 test("viewer follows a live run with routes, loops and parallel children without exposing claims", async (t) => {
   const { project, cli, viewer } = await fixture(t);
   await writeFile(join(project, ".overmaind/workflows/release.md"), RELEASE);

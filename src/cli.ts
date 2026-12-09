@@ -34,6 +34,7 @@ import { display } from "./display.js";
 import { projectRoot } from "./project.js";
 import { Library, workflowDescription } from "./markdown.js";
 import { unreachedBindings } from "./reachability.js";
+import { answer, QUESTION_LIMIT } from "./decisions.js";
 import { WorkflowCatalog } from "./viewer/catalog.js";
 import {
   destination,
@@ -80,16 +81,19 @@ const help = `overmAInd · follow a Markdown workflow
                                    Hand off unfinished work to another agent
   resume RUN --takeover OWNERSHIP --note TEXT
                                    Recover a visit after its previous worker stopped
-  viewer                           Open the live read-only workflow viewer
+  viewer                           Open the live viewer; people answer decisions there
   done RUN VISIT --claim KEY [--outcome NAME] [--result JSON]
                                    Record one result and return the next work
   wait RUN VISIT --claim KEY --reason TEXT      Record what an agent step is waiting for
     --publication RECEIPT [--relation made|supplied|reviewed]   Attach to done or wait
     --approval                  Mark a wait as needing a person's decision
+    --question TEXT|@FILE       Ask that decision in Markdown; a person answers in the viewer
     --processing                Report that an external job is executing
     --clear                     End the wait and retain this visit and claim
     --action-url URL [--action-label TEXT]   Open a human action from a waiting visit
     --leave-unclaimed                  Complete and leave the next agent visit available
+  answer RUN VISIT --outcome NAME [--words TEXT] --relay WHERE
+                                   Pass on a person's answer to a decision they gave elsewhere
   history RUN                      Inspect visits, child IDs and routes
   cancel RUN                       End a root run and retain its history
   prune --before YYYY-MM-DD [--apply]
@@ -99,6 +103,15 @@ WORKFLOW is a discovery name or a project-relative Markdown path.
 Use --project DIR to choose a project and --json for compact JSON.
 Use the same OVERMAIND_STATE_DIR as the original run if its creator selected custom state storage.
 JSON arguments may also be read from @file or - (stdin).`;
+
+/** Text given inline, from @file, or from - (stdin). */
+function text(value: string, name: string, max: number): string {
+  const source =
+    value === "-" ? readFileSync(0, "utf8") : value.startsWith("@") ? readFileSync(value.slice(1), "utf8") : value;
+  requireThat(source.trim(), "Provide the " + name + ".");
+  requireThat(source.length <= max, "The " + name + " is longer than " + max + " characters.");
+  return source;
+}
 
 function json(text: string | undefined, fallback: Json): Json {
   if (text === undefined) return fallback;
@@ -176,8 +189,10 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
       "relation",
       "action-url",
       "action-label",
+      "question",
     ],
   },
+  answer: { min: 2, max: 2, flags: ["outcome", "words", "relay", "asked"] },
   done: {
     min: 2,
     max: 2,
@@ -219,6 +234,10 @@ const OPTIONS = {
   publication: { type: "string" },
   relation: { type: "string" },
   reason: { type: "string" },
+  question: { type: "string" },
+  words: { type: "string" },
+  relay: { type: "string" },
+  asked: { type: "string" },
   outcome: { type: "string" },
   result: { type: "string" },
   before: { type: "string" },
@@ -335,7 +354,11 @@ function main() {
   const reference = publicationRef(values.publication, values.relation);
   requireThat(!(values.processing && (values.approval || values["action-url"])),
     "--processing cannot be combined with --approval or a human action URL.");
-  requireThat(!values.clear || !(values.reason !== undefined || values.processing || values.approval || values["action-url"] || reference),
+  requireThat(values.question === undefined || !(values.processing || values["action-url"]),
+    "--question is answered in the viewer; a wait with --action-url is answered in its tool.");
+  const question = values.question === undefined ? undefined : text(values.question, "question", QUESTION_LIMIT);
+  requireThat(cmd !== "answer" || values.outcome, "Supply --outcome with the person's answer.");
+  requireThat(!values.clear || !(values.reason !== undefined || values.processing || values.approval || values.question !== undefined || values["action-url"] || reference),
     "Use wait --clear alone with the visit and claim.");
   const actionUrl = values["action-url"];
   const actionLabel = values["action-label"];
@@ -664,7 +687,8 @@ function main() {
                   prior.id,
                   values.clear ? null : values.reason ?? "",
                   action && { url: action.url!, label: action.label },
-                  values.processing ? "processing" : values.approval ? "approval" : undefined,
+                  values.processing ? "processing" : values.approval || question ? "approval" : undefined,
+                  question,
                 );
                 attach(prior, reference);
                 return {
@@ -717,6 +741,15 @@ function main() {
           } else result = submitted.right.response;
           if (Either.isRight(submitted) && submitted.right.publication)
             result = { ...result, publication: submitted.right.publication };
+        } else if (cmd === "answer") {
+          // The viewer marks the answers people give in it; any other caller
+          // passes on an answer given elsewhere and says where.
+          const via = process.env.OVERMAIND_ANSWERED_IN === "viewer" ? "viewer" : "relay";
+          const fresh = yield* attempt(() =>
+            answer(session, args[1], { outcome: values.outcome!, words: values.words, via, relay: values.relay, asked: values.asked }),
+          );
+          if (fresh) yield* advance(session);
+          result = { answered: fresh, ...view(session) };
         } else {
           if (!session.finished) yield* advance(session);
           result = yield* attempt(() =>

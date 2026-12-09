@@ -89,6 +89,8 @@ In the example, the run still routes on `retry` and downstream work still reads 
 
 ### Waiting for a human decision
 
+A decision needs no extension: a step can ask with `wait --question` and a person answers in the viewer (see the README and [ADR 0003](../adr/0003-people-answer-decisions-in-the-viewer.md)). A tool link is for a richer kind of review that the tool owns, such as Jam's item-by-item catalog review, until a review-kind capability lets the viewer draw it.
+
 A tool can supply a direct action link when it reports a wait. Configure its exact HTTP or HTTPS origin in `toolOrigins` in the project registry, or in a machine-local `.overmaind/extensions.local.json` containing `{"version":1,"toolOrigins":["https://review.example"]}`. `overmaind init` adds that local file to the project's ignore rules. Any authorized viewer user can follow the link. Keep claims and credentials out of the URL.
 
 ```sh

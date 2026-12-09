@@ -783,7 +783,7 @@ export function createVisits(ctx) {
 
   // An approval or a wait with a review link is a decision the workflow asked
   // for. Other waits may be on anything, so they are stated, not addressed.
-  function waitBanner(visit, where) {
+  function waitBanner(visit, where, run) {
     if (!visit?.waiting) return null;
     const decision = ctx.isDecision(visit.waiting);
     const processing = !decision && Boolean(visit.waiting.processing);
@@ -800,15 +800,132 @@ export function createVisits(ctx) {
         where ? h("span", { class: "hint" }, " in ", where) : null,
         h("p", { text: visit.waiting.reason }),
         processing ? h("span", { class: "w-time" }, "started ", time(visit.waiting.since)) : time(visit.waiting.since, decision ? "requested " : "began waiting "),
-        // This viewer is read-only. Without a review link, the decision goes
-        // to whoever holds the step.
-        decision && !actionButton(visit.waiting.action)
-          ? h("p", { class: "wb-how" }, "No review link was given. Tell ", visit.owner ? h("b", { text: visit.owner }) : "the agent working on this run", visit.owner ? ", which holds this step," : "", " what you decide.")
+        // A decision without a tool of its own is answered here. One that
+        // cannot be (the run moved on) goes to whoever holds the step.
+        decision && !actionButton(visit.waiting.action) && !visit.decision
+          ? h("p", { class: "wb-how" }, "Tell ", visit.owner ? h("b", { text: visit.owner }) : "the agent working on this run", visit.owner ? ", which holds this step," : "", " what you decide.")
           : null,
       ),
       decision ? actionButton(visit.waiting.action) : null,
       processing ? ctx.activityBar() : null,
+      visit.decision && run ? decisionForm(run, visit) : null,
     );
+  }
+
+  /** A person's recorded answer, in their words. */
+  function answerLine(v) {
+    const a = v.answer;
+    if (!a) return null;
+    return h(
+      "div",
+      { class: "answer-line", role: "note" },
+      h("span", { class: "wb-icon", "aria-hidden": "true" }, icon("hand")),
+      h(
+        "div",
+        {},
+        h("b", { text: "Answered: " + outcomeText(a.outcome) }),
+        h("span", { class: "hint" }, " · ", a.via === "viewer" ? "in the viewer" : "passed on from " + (a.relay ?? "elsewhere"), " · ", time(a.at)),
+        a.words ? h("blockquote", { class: "answer-words", text: a.words }) : null,
+        a.question ? h("details", { class: "answer-asked" }, h("summary", { text: "What was asked" }), h("div", { class: "dec-question" }, ctx.prose(a.question))) : null,
+      ),
+    );
+  }
+
+  // ---------- answering a decision ----------
+
+  /** What a person chose and typed, kept across live refreshes until sent. */
+  const drafts = new Map();
+  const outcomeText = (name) => name.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+
+  function decisionForm(run, visit) {
+    const d = visit.decision;
+    const key = run.id + "/" + visit.n + "@" + d.asked;
+    const draft = drafts.get(key) ?? { outcome: d.outcomes.length === 1 ? d.outcomes[0].name : null, words: "", state: "idle", error: null, focus: null };
+    drafts.set(key, draft);
+    const words = h("textarea", { class: "dec-words", id: "dec-words-" + visit.n, rows: "3", maxlength: "4000", placeholder: "Optional. The next step receives these words." });
+    words.value = draft.words;
+    words.addEventListener("input", () => {
+      draft.words = words.value;
+      draft.focus = [words.selectionStart, words.selectionEnd];
+    });
+    words.addEventListener("focus", () => (draft.focus = [words.selectionStart, words.selectionEnd]));
+    words.addEventListener("blur", () => setTimeout(() => {
+      if (document.activeElement !== words && words.isConnected) draft.focus = null;
+    }));
+    const choices = h(
+      "div",
+      { class: "dec-choices", role: "radiogroup", "aria-label": "Your answer" },
+      d.outcomes.map((o) => {
+        const on = draft.outcome === o.name;
+        const b = h("button", { type: "button", class: "dec-choice" + (on ? " on" : ""), role: "radio", "aria-checked": String(on) }, h("b", { text: outcomeText(o.name) }), o.note ? h("span", { class: "dec-note", text: o.note }) : null);
+        b.dataset.outcome = o.name;
+        b.addEventListener("click", () => {
+          draft.outcome = o.name;
+          draft.error = null;
+          sync();
+        });
+        return b;
+      }),
+    );
+    const send = h("button", { type: "submit", class: "btn action" }, h("span"));
+    const error = h("p", { class: "dec-error", role: "alert" });
+    // The visit page redraws only when the run changes, so the form keeps
+    // itself in step with what the person chose.
+    const sync = () => {
+      const sending = draft.state === "sending";
+      for (const b of choices.children) {
+        const on = b.dataset.outcome === draft.outcome;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-checked", String(on));
+        b.disabled = sending;
+      }
+      words.disabled = sending;
+      send.disabled = sending || !draft.outcome;
+      send.firstChild.textContent = sending ? "Sending…" : draft.outcome ? "Answer: " + outcomeText(draft.outcome) : "Choose an answer";
+      error.textContent = draft.error ?? "";
+      error.hidden = !draft.error;
+    };
+    const form = h(
+      "form",
+      { class: "decision", "aria-label": "Answer this decision" },
+      d.question ? h("div", { class: "dec-question" }, ctx.prose(d.question)) : null,
+      choices,
+      h("label", { class: "dec-label", for: words.id, text: "Your words" }),
+      words,
+      error,
+      h("div", { class: "dec-send" }, send, h("span", { class: "hint", text: "Recorded as answered in the viewer." })),
+    );
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!draft.outcome || draft.state === "sending") return;
+      draft.state = "sending";
+      draft.error = null;
+      sync();
+      try {
+        const res = await fetch("/api/runs/" + run.id + "/visits/" + visit.n + "/answer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Overmaind-Token": document.querySelector('meta[name="overmaind-token"]')?.content ?? "" },
+          body: JSON.stringify({ outcome: draft.outcome, words: draft.words.trim() || undefined, asked: d.asked }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.message || "The answer could not be recorded.");
+        drafts.delete(key);
+      } catch (e) {
+        draft.state = "idle";
+        draft.error = e.message;
+        if (form.isConnected) sync();
+      }
+      ctx.refresh();
+    });
+    sync();
+    // A live refresh rebuilds this form; put the cursor back where it was.
+    if (draft.focus)
+      queueMicrotask(() => {
+        if (!words.isConnected) return;
+        words.focus({ preventScroll: true });
+        words.setSelectionRange(...draft.focus);
+      });
+    return form;
   }
 
   /** Who holds an open step, or that no one does. Waits have their banner. */
@@ -1183,7 +1300,7 @@ export function createVisits(ctx) {
     shownModels = new Set();
     const list = d.list ?? [];
     const staged = list.find((a) => a.id === ui.stage) ?? headlineOf(list);
-    const main = [waitBanner(v), claimLine(run, v), whyLine(run, wf, v), stage(run, v, d), attemptStrip(run, v), childGrid(run, v)];
+    const main = [waitBanner(v, null, run), answerLine(v), claimLine(run, v), whyLine(run, wf, v), stage(run, v, d), attemptStrip(run, v), childGrid(run, v)];
     const side = [
       outcomeBlock(run, wf, v),
       otherAttachments(run, v, list, staged),

@@ -104,6 +104,10 @@ export interface VisitDTO {
   attachmentCount: number;
   attachmentRevision?: string;
   thumbnail?: { url: string; label: string; from: { run: string; n: number } };
+  /** The decision this visit waits on, when a person can answer it here. */
+  decision?: { asked: string; question: BlockDTO[] | null; outcomes: { name: string; note?: string }[] };
+  /** A person's recorded answer. */
+  answer?: { outcome: string; words?: string; via: "viewer" | "relay"; relay?: string; at: string; question?: BlockDTO[] };
   waits: number;
   checkFailures: number;
   children: string[];

@@ -2,7 +2,7 @@
 
 People and agents author reusable workflow graphs in Markdown and interact with them through a CLI built with Effect in TypeScript. Agents follow the steps. Authors can use semantic or mechanical conditions to route between steps and compose workflows from other workflows.
 
-An optional read-only live viewer displays the project’s workflows and those same runs on desktop and mobile.
+An optional live viewer displays the project’s workflows and those same runs on desktop and mobile. It is read-only except that a person can answer a decision a step asked.
 
 ## Starting a run
 

@@ -80,6 +80,8 @@ const visitView = createVisits({
   chosenOutcome: (wf, v) => chosenOutcome(wf, v),
   isDecision: (wait) => isDecision(wait),
   decisionLabel: (wait) => decisionLabel(wait),
+  prose: (blocks) => prose(blocks),
+  refresh: () => refresh(),
   backToRun: (run, step, n) => backToRun(run, step, n),
   backLink: (crumbs) => backLink(crumbs),
   rerender: () => lightRender(false),
@@ -352,9 +354,9 @@ function stepOf(sess, run, id) {
   return sess.workflows[run.workflow]?.steps.find((x) => x.id === id) ?? null;
 }
 
-/** The workflow asked for an approval, or gave a link to decide at. */
+/** The workflow asked a person to decide, here or at a tool's link. */
 const isDecision = (wait) => Boolean(wait?.approval || wait?.action);
-const decisionLabel = (wait) => (wait.approval ? "Approval requested" : "Decision requested");
+const decisionLabel = () => "Decision requested";
 
 /** The state of one open leaf visit. */
 function workOf(sess, run, v) {
@@ -838,7 +840,7 @@ function attnCard(a) {
       h("h3", {}, h("a", { href, text: title })),
       h("p", { class: "why" }, h("b", { class: "w-label", text: w.label }), w.detail ? " · " + w.detail : ""),
     ),
-    h("div", { class: "attn-act" }, action ?? h("a", { class: "btn", href }, h("span", { text: w.key === "blocked" ? "See why" : "Open" }), icon("next")), workTime(w)),
+    h("div", { class: "attn-act" }, action ?? h("a", { class: "btn" + (w.key === "decision" ? " action" : ""), href }, h("span", { text: w.key === "blocked" ? "See why" : w.key === "decision" ? "Decide" : "Open" }), icon("next")), workTime(w)),
   );
 }
 
@@ -1737,7 +1739,7 @@ function nowRow(f, run) {
       h("span", { class: "now-row-state" }, dot(w.key), h("span", { text: w.label }), when ? h("span", { class: "now-line-time" }, " · ", when) : null),
       w.detail ? h("span", { class: "now-row-why", text: w.detail }) : null,
     ),
-    action ?? h("a", { class: "btn small ghost", href, "aria-label": "Open " + title }, h("span", { text: "Open" }), icon("next")),
+    action ?? (w.key === "decision" ? h("a", { class: "btn small action", href }, h("span", { text: "Decide" }), icon("next")) : h("a", { class: "btn small ghost", href, "aria-label": "Open " + title }, h("span", { text: "Open" }), icon("next"))),
   );
 }
 
@@ -1768,7 +1770,7 @@ function nowLine(items, run) {
     h("a", { class: "now-line-step", href, text: title }),
     when ? h("span", { class: "now-line-time" }, when) : null,
     more,
-    action ?? h("a", { class: "btn small ghost now-line-open", href, "aria-label": "Open " + title }, h("span", { text: "Open" }), icon("next")),
+    action ?? (w.key === "decision" ? h("a", { class: "btn small action now-line-open", href }, h("span", { text: "Decide" }), icon("next")) : h("a", { class: "btn small ghost now-line-open", href, "aria-label": "Open " + title }, h("span", { text: "Open" }), icon("next"))),
     w.key === "processing" ? activityBar() : null,
   );
 }

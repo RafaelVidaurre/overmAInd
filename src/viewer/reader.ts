@@ -1,4 +1,6 @@
 import { allowedToolUrl } from "../extensions.js";
+import { openDecision } from "../decisions.js";
+import { prose } from "./prose.js";
 import { descriptors, previewFor, artifactContent } from "./results.js";
 import { storage } from "../storage-format.js";
 import { existsSync } from "node:fs";
@@ -97,7 +99,18 @@ function blockedKind(session: Session): SessionDTO["blocked"] {
   return "other";
 }
 
-function visitDTO(db: DatabaseSync, project: string, run: Run, visit: Visit, n: number, canAct: boolean): VisitDTO {
+function decisionDTO(session: Session, run: Run, visit: Visit): VisitDTO["decision"] {
+  const wait = openDecision(visit);
+  const step = wait && stepOf(session, run, visit);
+  if (!wait || !step || step.call || step.fork || step.check) return undefined;
+  return {
+    asked: wait.since,
+    question: wait.question ? prose(wait.question) : null,
+    outcomes: step.outcomes.map((name) => ({ name, ...(step.outcomeNotes?.[name] && { note: clip(step.outcomeNotes[name], 280) }) })),
+  };
+}
+
+function visitDTO(db: DatabaseSync, project: string, session: Session, run: Run, visit: Visit, n: number, canAct: boolean): VisitDTO {
   const wait = currentWait(visit);
   const transfer = !visit.ended && !visit.owner && !visit.superseded ? visit.transfers?.at(-1) : undefined;
   const url = canAct && wait?.action && allowedToolUrl(project, wait.action.url);
@@ -118,6 +131,20 @@ function visitDTO(db: DatabaseSync, project: string, run: Run, visit: Visit, n: 
     claimedSince: visit.owner?.since,
     released: transfer && !transfer.to ? { from: clip(transfer.from, 80), at: transfer.at } : undefined,
     waiting: wait ? { reason: clip(wait.reason, 280), since: wait.since, approval: wait.kind === "approval" || undefined, processing: wait.kind === "processing" || undefined, action } : null,
+    decision: canAct ? decisionDTO(session, run, visit) : undefined,
+    answer: visit.answer
+      ? {
+          outcome: visit.answer.outcome,
+          words: visit.answer.words,
+          via: visit.answer.via,
+          relay: visit.answer.relay && clip(visit.answer.relay, 120),
+          at: visit.answer.at,
+          question: (() => {
+            const asked = visit.waits?.findLast((w) => w.until === visit.answer!.at)?.question;
+            return asked ? prose(asked) : undefined;
+          })(),
+        }
+      : undefined,
     waits: visit.waits?.length ?? 0,
     checkFailures: visit.checkErrors?.length ?? 0,
     children: [...visit.children],
@@ -153,7 +180,7 @@ function runDTO(db: DatabaseSync, project: string, session: Session, run: Run): 
     parentVisit: origin?.visit ?? null,
     callTitle: origin?.title ?? null,
     start: typeof run.start === "string" ? run.start : null,
-    visits: run.visits.map((v, i) => visitDTO(db, project, run, v, i + 1, status === "waiting" && !v.superseded && !session.finished)),
+    visits: run.visits.map((v, i) => visitDTO(db, project, session, run, v, i + 1, status === "waiting" && !v.superseded && !session.finished)),
   };
 }
 
@@ -304,6 +331,13 @@ export class RunReader {
     return this.withRun(id, (db, session) => sessionDTO(db, this.project, session, id));
   }
 
+  locate(id: string, n: number) {
+    return this.withRun(id, (_db, session, run) => {
+      const visit = run.visits[n - 1];
+      if (visit) return { root: session.id, visit: visit.id };
+    });
+  }
+
   attachments(id: string, n: number) {
     return this.withRun(id, (db, _session, run) => {
       const visit = run.visits[n - 1];
@@ -425,6 +459,14 @@ export class ProjectRuns {
 
   attachments(id: string, n: number) {
     return this.first((reader) => reader.attachments(id, n));
+  }
+
+  /** Where a visit lives: its checkout, root run and visit ID, for commands that act on it. */
+  locate(id: string, n: number) {
+    return this.first((reader, checkout) => {
+      const found = reader.locate(id, n);
+      return found && { ...found, checkout: checkout.path };
+    });
   }
 
   content(id: string, n: number, resultId: string, slot: number | "thumbnail", head: boolean, range?: string) {

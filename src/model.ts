@@ -100,6 +100,18 @@ export interface WaitAction {
   url: string;
 }
 
+/**
+ * A person's answer to a decision. `viewer`: given in the viewer on this
+ * machine. `relay`: an agent passed it on, naming where the person said it.
+ */
+export interface Answer {
+  outcome: string;
+  words?: string;
+  via: "viewer" | "relay";
+  relay?: string;
+  at: string;
+}
+
 export interface Visit {
   id: string;
   step: string;
@@ -120,8 +132,12 @@ export interface Visit {
     reason: string;
     action?: WaitAction;
     kind?: "approval" | "processing";
+    /** Markdown a person reads before answering a decision. */
+    question?: string;
     until?: string;
   }[];
+  /** A person's answer to the decision this visit waited on. */
+  answer?: Answer;
   started: string;
   ended?: string;
   result?: Json;

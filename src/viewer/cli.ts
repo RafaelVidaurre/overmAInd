@@ -65,7 +65,7 @@ async function main() {
       console.log(
         "Warning: listening on " + host + " without sign-in. Anyone who can reach it sees run progress and workflow instructions.",
       );
-    console.log("Read-only. Press Ctrl+C to stop.");
+    console.log("Read-only, except answering decisions. Press Ctrl+C to stop.");
   }
   const stop = () => {
     void viewer.close().then(() => process.exit(0));
