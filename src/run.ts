@@ -164,6 +164,19 @@ export function reconcile(session: Session, defs: Session["definitions"]) {
   const root = session.runs[session.id];
   checkInputs(defs[root.file], root.inputs, root.start);
 
+  // Before 0.20.1 an open visit took a step's new wording but kept the
+  // signature of its old wording, so the next edit of any workflow set it
+  // aside. A live visit worded as the definitions it was last reconciled
+  // with did that same work: it would have been set aside otherwise.
+  for (const run of Object.values(session.runs)) {
+    if (run.superseded) continue;
+    const steps = session.definitions[run.file]?.steps ?? [];
+    for (const v of run.visits) {
+      const step = !v.superseded && steps.find((s) => s.id === v.step);
+      if (step && step.title === v.title && step.instructions === v.instructions) v.signature = signature(step);
+    }
+  }
+
   // Whether replaying a run under the new definitions would change it.
   function changes(run: Run): boolean {
     const flow = defs[run.file];
@@ -210,9 +223,10 @@ export function reconcile(session: Session, defs: Session["definitions"]) {
       const step = flow.steps.find((s) => s.id === v.step);
       if (i < from) {
         if (step && !v.ended) {
-          // Open work reads the current wording.
+          // Open work reads the current wording, and records it as the work it does.
           v.title = step.title;
           v.instructions = step.instructions;
+          v.signature = signature(step);
           if (isCall(step)) for (const id of v.children) replay(session.runs[id]);
         }
         if (v.ended && step) {

@@ -167,6 +167,20 @@ function testUpgrade(baseline) {
       assert.equal(status.name, "Lunch announcement");
       assert.equal(status.visit, next.visit);
     }
+    if (baseline === "v0.20.0") {
+      // 0.20.0 gave a claimed visit a step's new wording but kept its old
+      // signature, so the next edit anywhere set the visit aside.
+      const text = readFileSync(source, "utf8");
+      const edit = (from, to) => writeFileSync(join(project, "reword.md"), text.replace("## Draft\n\n", "## Draft\n\n" + from).replace("# Revise a draft\n\n", "# Revise a draft\n\n" + to));
+      edit("", "");
+      installed = join(project, oldName);
+      const held = cli("start", "reword.md", "--input", '{"brief":"Announce lunch"}');
+      edit("Keep it short. ", "");
+      assert.equal(cli("next", held.run, "--claim", held.claim).visit, held.visit);
+      installed = join(project, filename);
+      edit("Keep it short. ", "Say thanks. ");
+      assert.equal(cli("next", held.run, "--claim", held.claim).visit, held.visit, "a reworded claimed visit survives a later edit");
+    }
     console.log(
       `${baseline} → v${current}: existing history, wait, exclusive claim, loop and final output verified.`,
     );

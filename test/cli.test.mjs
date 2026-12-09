@@ -310,6 +310,9 @@ test("live edits preserve unaffected work and reject stale completions, retainin
   const reworded = await cli("next", one.run, "--claim", two.claim);
   assert.equal(reworded.visit, two.visit);
   assert.equal(reworded.instructions, "B3");
+  // A later edit elsewhere leaves the reworded visit standing.
+  await write("f.md", flow("A", "B3", "C3"));
+  assert.equal((await cli("next", one.run, "--claim", two.claim)).visit, two.visit);
   // Changing what the step does makes the claimed visit stale.
   const counted = "```flow\noutcomes: [counted]\n```\n\nB3";
   await write("f.md", flow("A", counted, "C2"));
