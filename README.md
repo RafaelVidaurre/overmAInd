@@ -237,6 +237,8 @@ The viewer shows the question with the step's outcomes as choices and a box for 
 overmaind answer RUN VISIT --outcome revise --words "Drop the props stage" --relay "chat with the producer"
 ```
 
+An extension can add a richer kind of review, such as judging each published image on its own as approved, needing changes or rejected. The step publishes the items and waits with `--review KIND`, for example `--review jam/catalog`; the viewer draws each item with its verdicts and a comment box, and the extension turns the verdicts into the step's outcome. See [review kinds](docs/design/extensions.md#review-kinds-reviewsv1).
+
 The viewer accepts answers only from the page it served, so another web page cannot answer for you. It hands the answer to the CLI in the checkout that owns the run. overmAInd does not identify people: an answer given in the viewer counts as the person at that viewer.
 
 

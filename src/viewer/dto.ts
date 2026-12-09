@@ -105,9 +105,21 @@ export interface VisitDTO {
   attachmentRevision?: string;
   thumbnail?: { url: string; label: string; from: { run: string; n: number } };
   /** The decision this visit waits on, when a person can answer it here. */
-  decision?: { asked: string; question: BlockDTO[] | null; outcomes: { name: string; note?: string }[] };
+  decision?: {
+    asked: string;
+    question: BlockDTO[] | null;
+    outcomes: { name: string; note?: string }[];
+    /** An extension's review: the person judges each item and the extension picks the outcome. */
+    review?: {
+      kind: string;
+      label: string;
+      unavailable?: true;
+      verdicts: { name: string; label: string }[];
+      items: { id: string; label: string; title: string; mediaType: string; url: string; preview?: string }[];
+    };
+  };
   /** A person's recorded answer. */
-  answer?: { outcome: string; words?: string; via: "viewer" | "relay"; relay?: string; at: string; question?: BlockDTO[] };
+  answer?: { outcome: string; words?: string; via: "viewer" | "relay"; relay?: string; at: string; question?: BlockDTO[]; review?: { kind: string; items: { label: string; verdict: string; verdictLabel: string; comment?: string }[] } };
   waits: number;
   checkFailures: number;
   children: string[];

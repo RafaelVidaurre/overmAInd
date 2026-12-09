@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -484,6 +484,74 @@ test("a person answers a decision in the viewer and the next agent receives thei
   const next = await cli("resume", work.run);
   assert.equal(next.step, "propose");
   assert.deepEqual(next.previous, { words: "Drop the towers." });
+});
+
+test("an extension's review: the person judges each item and the extension picks the outcome", async (t) => {
+  const { project, cli, viewer } = await fixture(t);
+  await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);
+  const sharp = (await import("sharp")).default;
+  const { createHash } = await import("node:crypto");
+  await mkdir(join(project, "exports"));
+  const artifacts = [];
+  for (const [slot, color] of [["front", "#527a93"], ["side", "#93527a"]]) {
+    const bytes = await sharp({ create: { width: 64, height: 64, channels: 3, background: color } }).png().toBuffer();
+    await writeFile(join(project, "exports", slot + ".png"), bytes);
+    artifacts.push({ role: "view", slot, label: slot === "front" ? "Front" : "Side", file: "exports/" + slot + ".png", mediaType: "image/png", sha256: createHash("sha256").update(bytes).digest("hex") });
+  }
+  await writeFile(join(project, "decide.mjs"), `
+import { readFileSync, writeFileSync } from "node:fs";
+const input = JSON.parse(readFileSync(0, "utf8"));
+writeFileSync("decided.json", JSON.stringify(input));
+const ok = input.items.every((i) => i.verdict === "approved");
+console.log(JSON.stringify({ outcome: ok ? "accepted" : "revise", result: { sentBack: input.items.filter((i) => i.verdict !== "approved").map((i) => i.label) } }));
+`);
+  await writeFile(join(project, ".overmaind/extensions.json"), JSON.stringify({ version: 1, enabled: ["tool.json"], exportRoots: ["exports"] }));
+  await writeFile(join(project, "tool.json"), JSON.stringify({
+    version: 1, id: "studio", capabilities: {
+      "visit-results/v1": { types: { sheet: { label: "Sheet", presentations: ["image", "file"] } } },
+      "reviews/v1": { kinds: { sheet: { label: "Sheet review", decide: [process.execPath, "decide.mjs"], verdicts: [
+        { name: "approved", label: "Approve" }, { name: "changes", label: "Needs changes" }, { name: "rejected", label: "Reject" },
+      ] } } },
+    },
+  }));
+  await writeFile(join(project, "manifest.json"), JSON.stringify({ type: "studio/sheet", record: "sheet/4", title: "Model sheet", artifacts }));
+  const { receipt } = await cli("artifacts", "stage", "--manifest", "@manifest.json");
+  const work = await cli("start", "plan");
+  const wait = ["wait", work.run, work.visit, "--claim=" + work.claim, "--reason", "Review the model sheet"];
+  await assert.rejects(cli(...wait, "--review", "studio/nope"), /No enabled extension offers/);
+  await assert.rejects(cli(...wait, "--review", "studio/sheet"), (e) => /Publish the items/.test(e.stdout));
+  await cli(...wait, "--review", "studio/sheet", "--publication", receipt, "--relation", "made");
+
+  const base = await viewer();
+  const { review, asked } = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0].decision;
+  assert.equal(review.label, "Sheet review");
+  assert.deepEqual(review.items.map((i) => i.label), ["Front", "Side"]);
+  assert.ok(review.items.every((i) => i.preview && i.preview === i.url));
+  assert.equal((await fetch(new URL(review.items[0].preview, base))).headers.get("content-type"), "image/png");
+  const token = /name="overmaind-token" content="([^"]+)"/.exec(await (await fetch(base)).text())[1];
+  const post = (body) =>
+    fetch(new URL("/api/runs/" + work.run + "/visits/1/answer", base), { method: "POST", headers: { "Content-Type": "application/json", "X-Overmaind-Token": token }, body: JSON.stringify({ ...body, asked }) })
+      .then(async (res) => ({ status: res.status, body: await res.json() }));
+  const [front, side] = review.items;
+  const partial = await post({ review: { items: [{ id: front.id, verdict: "approved" }] } });
+  assert.equal(partial.status, 400);
+  assert.match(partial.body.message, /verdict for Side/);
+  assert.match((await post({ outcome: "accepted" })).body.message, /review of each item/);
+  const sent = await post({ review: { items: [{ id: front.id, verdict: "approved" }, { id: side.id, verdict: "changes", comment: "Arm is too long" }] }, words: "Close." });
+  assert.deepEqual(sent, { status: 200, body: { answered: true } });
+
+  const told = JSON.parse(await readFile(join(project, "decided.json"), "utf8"));
+  assert.equal(told.kind, "studio/sheet");
+  assert.deepEqual(told.outcomes, ["accepted", "revise"]);
+  assert.deepEqual(told.items.map((i) => [i.record, i.slot, i.verdict, i.comment]), [["sheet/4", "front", "approved", null], ["sheet/4", "side", "changes", "Arm is too long"]]);
+  assert.equal(told.words, "Close.");
+  const visit = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0];
+  assert.equal(visit.outcome, "revise");
+  assert.deepEqual(visit.answer.review.items.map((i) => [i.label, i.verdictLabel, i.comment]), [["Front", "Approve", undefined], ["Side", "Needs changes", "Arm is too long"]]);
+  const next = await cli("resume", work.run);
+  assert.deepEqual(next.previous, { sentBack: ["Side"], words: "Close." });
+  const listed = (await getJSON(base, "/api/extensions")).body.extensions[0].capabilities.find((c) => c.name === "reviews/v1");
+  assert.deepEqual(listed.reviews, [{ id: "studio/sheet", label: "Sheet review", verdicts: ["Approve", "Needs changes", "Reject"] }]);
 });
 
 test("an agent passes on an answer given elsewhere and says where", async (t) => {

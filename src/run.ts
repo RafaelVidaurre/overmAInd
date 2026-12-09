@@ -439,6 +439,7 @@ export function waitFor(
   action?: WaitAction,
   kind?: NonNullable<Visit["waits"]>[number]["kind"],
   question?: string,
+  review?: string,
 ) {
   const work = worklist(session).find((w) => w.visit.id === token);
   const { visit, run } = work ?? {};
@@ -467,12 +468,13 @@ export function waitFor(
     previous.action?.url === action?.url &&
     previous.kind === kind &&
     previous.question === question &&
+    previous.review === review &&
     previous.action?.label === action?.label
   )
     return;
   const since = now();
   if (previous && !previous.until) previous.until = since;
-  waits.push({ since, reason, ...(action && { action }), ...(kind && { kind }), ...(question && { question }) });
+  waits.push({ since, reason, ...(action && { action }), ...(kind && { kind }), ...(question && { question }), ...(review && { review }) });
 }
 
 export function report(

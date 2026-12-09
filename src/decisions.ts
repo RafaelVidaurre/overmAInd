@@ -1,5 +1,8 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { ReviewKind } from "./extensions.js";
 import { worklist } from "./frontier.js";
-import { Problem, requireThat, type Answer, type Session, type Visit } from "./model.js";
+import { fields, Problem, requireThat, type Answer, type Json, type PublicationRef, type Session, type Visit } from "./model.js";
+import { publicationMetadata, publicId } from "./publications.js";
 import { report } from "./run.js";
 
 export const WORDS_LIMIT = 4000;
@@ -11,9 +14,74 @@ export function openDecision(visit: Visit | undefined) {
   return wait && !wait.until && wait.kind === "approval" && !wait.action ? wait : undefined;
 }
 
+export const COMMENT_LIMIT = 2000;
+
+/** Previews and notes accompany an item; they are not judged on their own. */
+const SUPPORTING_ROLES = new Set(["preview", "note"]);
+
+/** One published file a person judges in a review. */
+export interface ReviewItem {
+  id: string;
+  publication: string;
+  record: string;
+  type: string;
+  title: string;
+  slot: string;
+  role: string;
+  label: string;
+  mediaType: string;
+  index: number;
+}
+
+/** The items a review covers: each published file on the visit, once. */
+export function reviewItems(db: DatabaseSync, refs: readonly PublicationRef[]): ReviewItem[] {
+  const seen = new Set<string>();
+  const items: ReviewItem[] = [];
+  for (const { receipt } of refs) {
+    if (seen.has(receipt)) continue;
+    seen.add(receipt);
+    const data = publicationMetadata(db, receipt);
+    if (!data) continue;
+    const publication = publicId(receipt);
+    data.artifacts.forEach((a, index) => {
+      if (SUPPORTING_ROLES.has(a.role)) return;
+      items.push({ id: publication.slice(0, 16) + ":" + a.slot, publication, record: data.record, type: data.type, title: data.title, slot: a.slot, role: a.role, label: a.label, mediaType: a.mediaType, index });
+    });
+  }
+  return items;
+}
+
+export interface Judgement {
+  id: string;
+  verdict: string;
+  comment?: string;
+}
+
+/** Check that the person judged every item with a verdict this kind allows. */
+export function judgements(items: ReviewItem[], kind: ReviewKind, input: unknown): Judgement[] {
+  requireThat(fields(input) && Array.isArray(input.items), "Give a verdict for each item.");
+  const given = new Map<string, Judgement>();
+  for (const j of input.items as unknown[]) {
+    requireThat(fields(j) && typeof j.id === "string" && typeof j.verdict === "string", "Give a verdict for each item.");
+    requireThat(kind.verdicts.some((v) => v.name === j.verdict), "Use one of these verdicts: " + kind.verdicts.map((v) => v.name).join(", "));
+    const comment = typeof j.comment === "string" ? j.comment.trim() : "";
+    requireThat(comment.length <= COMMENT_LIMIT, "Keep each comment under " + COMMENT_LIMIT + " characters.");
+    given.set(j.id, { id: j.id, verdict: j.verdict as string, ...(comment && { comment }) });
+  }
+  requireThat(items.length > 0, "There is nothing published on this step to review.");
+  const missing = items.filter((i) => !given.has(i.id));
+  requireThat(!missing.length, "Give a verdict for " + missing.map((i) => i.label).join(", ") + ".");
+  requireThat(given.size === items.length, "Judge only the items on this step.");
+  return items.map((i) => given.get(i.id)!);
+}
+
 export interface AnswerInput {
   outcome: string;
   words?: string;
+  /** The verdicts of a review kind's answer; the outcome came from its extension. */
+  review?: Answer["review"];
+  /** The result the extension reported with the outcome. */
+  result?: Json;
   via: Answer["via"];
   relay?: string;
   /** When the decision being answered was asked, so a newer question is never answered by mistake. */
@@ -37,7 +105,14 @@ export function answer(session: Session, visitId: string, input: AnswerInput): b
       .filter((r) => !r.superseded)
       .flatMap((r) => r.visits)
       .find((v) => v.id === visitId && !v.superseded);
-    if (prior?.answer && prior.answer.outcome === input.outcome && prior.answer.words === words) return false;
+    if (
+      prior?.answer &&
+      prior.answer.words === words &&
+      (input.review
+        ? JSON.stringify(prior.answer.review) === JSON.stringify(input.review)
+        : prior.answer.outcome === input.outcome)
+    )
+      return false;
     throw new Problem(
       prior?.answer ? "ANSWERED" : "STALE_VISIT",
       prior?.answer ? "This decision already has an answer." : "This visit is no longer waiting for a decision.",
@@ -49,6 +124,10 @@ export function answer(session: Session, visitId: string, input: AnswerInput): b
     throw new Problem("NOT_A_DECISION", "This visit is not waiting for a person's decision.");
   if (input.asked && input.asked !== wait.since)
     throw new Problem("STALE_DECISION", "The question changed after it was shown. Read it again before answering.");
+  requireThat(
+    (wait.review ?? null) === (input.review?.kind ?? null),
+    wait.review ? "This step asks for a review of each item." : "This step asks for one answer, not a review.",
+  );
   const step = session.definitions[run.file].steps.find((s) => s.id === visit.step)!;
   requireThat(
     step.outcomes.includes(input.outcome),
@@ -61,9 +140,11 @@ export function answer(session: Session, visitId: string, input: AnswerInput): b
     ...(words && { words }),
     via: input.via,
     ...(input.via === "relay" && { relay: input.relay!.trim() }),
+    ...(input.review && { review: input.review }),
     at,
   };
-  report(session, visit.id, input.outcome, words ? { words } : {});
+  const reported = fields(input.result) ? input.result : {};
+  report(session, visit.id, input.outcome, words ? { ...reported, words } : reported);
   visit.leftUnclaimed = true;
   return true;
 }

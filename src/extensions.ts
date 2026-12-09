@@ -163,9 +163,42 @@ function identifier(value: unknown) {
   return typeof value === "string" && /^[a-z][a-z0-9-]{0,62}$/.test(value);
 }
 
+/** A way of reviewing published items that an extension adds. */
+export interface ReviewKind {
+  label: string;
+  verdicts: { name: string; label: string }[];
+  /** Run in the project with the person's judgements; reports the step's outcome. */
+  decide: string[];
+}
+
+export const REVIEWS = "reviews/v1";
+export const SUPPORTED_CAPABILITIES = ["visit-results/v1", REVIEWS];
+
+/** Read one review kind from a manifest, or explain what is wrong with it. */
+export function reviewKind(name: string, def: unknown): ReviewKind {
+  requireThat(identifier(name) && fields(def), "Invalid review kind " + name + ".");
+  const verdicts = def.verdicts;
+  requireThat(
+    Array.isArray(verdicts) && verdicts.length >= 2 && verdicts.length <= 6,
+    "Review kind " + name + " needs two to six verdicts.",
+  );
+  const list = verdicts.map((v) => {
+    requireThat(fields(v) && identifier(v.name), "Each verdict of " + name + " needs a name.");
+    return { name: v.name as string, label: shortText(v.label ?? v.name, "verdict label", 40) };
+  });
+  requireThat(new Set(list.map((v) => v.name)).size === list.length, "Verdicts of " + name + " repeat a name.");
+  const decide = def.decide;
+  requireThat(
+    Array.isArray(decide) && decide.length > 0 && decide.length <= 32 && decide.every((a) => typeof a === "string" && a.length > 0 && a.length <= 1024),
+    "Review kind " + name + " needs a decide command.",
+  );
+  return { label: shortText(def.label, "label", 80), verdicts: list, decide: decide as string[] };
+}
+
 export function registry(root: string) {
   const config = readConfig(root);
   const types = new Map<string, { label: string; presentations: string[] }>();
+  const reviews = new Map<string, ReviewKind>();
   const extensions: string[] = [];
   const diagnostics: string[] = [];
   for (const file of config.enabled) {
@@ -192,6 +225,12 @@ export function registry(root: string) {
       "Expected extension capabilities in " + file,
     );
     for (const [cap, contribution] of Object.entries(doc.capabilities)) {
+      if (cap === REVIEWS) {
+        requireThat(fields(contribution) && fields(contribution.kinds), "Expected review kinds in " + file);
+        for (const [name, def] of Object.entries(contribution.kinds))
+          reviews.set(doc.id + "/" + name, reviewKind(name, def));
+        continue;
+      }
       if (cap !== "visit-results/v1") {
         diagnostics.push("Unsupported capability " + cap + " in " + file);
         continue;
@@ -211,7 +250,7 @@ export function registry(root: string) {
       }
     }
   }
-  return { ...config, extensions, types, diagnostics };
+  return { ...config, extensions, types, reviews, diagnostics };
 }
 
 /** A capability as a person reads it, with what this extension contributes. */
@@ -219,6 +258,7 @@ export interface CapabilityView {
   name: string;
   supported: boolean;
   types: { id: string; label: string; presentations: string[] }[];
+  reviews?: { id: string; label: string; verdicts: string[] }[];
 }
 
 /** One enabled extension as a person reads it. Problems never hide the others. */
@@ -325,10 +365,26 @@ export function describeExtensions(root: string): ExtensionsView {
       continue;
     }
     for (const [name, contribution] of Object.entries(manifest.capabilities)) {
-      const cap: CapabilityView = { name, supported: name === "visit-results/v1", types: [] };
+      const cap: CapabilityView = { name, supported: SUPPORTED_CAPABILITIES.includes(name), types: [] };
       ext.capabilities.push(cap);
       if (!cap.supported) {
         ext.problems.push("This overmaind does not support the capability " + name + ".");
+        continue;
+      }
+      if (name === REVIEWS) {
+        cap.reviews = [];
+        if (!fields(contribution) || !fields(contribution.kinds)) {
+          ext.problems.push(name + " lists no review kinds.");
+          continue;
+        }
+        for (const [kind, def] of Object.entries(contribution.kinds)) {
+          try {
+            const k = reviewKind(kind, def);
+            cap.reviews.push({ id: (ext.id ?? "?") + "/" + kind, label: k.label, verdicts: k.verdicts.map((v) => v.label) });
+          } catch (error) {
+            ext.problems.push(message(error));
+          }
+        }
         continue;
       }
       if (!fields(contribution) || !fields(contribution.types)) {

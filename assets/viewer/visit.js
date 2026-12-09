@@ -825,6 +825,7 @@ export function createVisits(ctx) {
         {},
         h("b", { text: "Answered: " + outcomeText(a.outcome) }),
         h("span", { class: "hint" }, " · ", a.via === "viewer" ? "in the viewer" : "passed on from " + (a.relay ?? "elsewhere"), " · ", time(a.at)),
+        a.review ? h("ul", { class: "answer-review" }, a.review.items.map((i) => h("li", {}, h("b", { text: i.label }), " · ", h("span", { class: "v-" + i.verdict, text: i.verdictLabel }), i.comment ? h("span", { class: "hint", text: " — " + i.comment }) : null))) : null,
         a.words ? h("blockquote", { class: "answer-words", text: a.words }) : null,
         a.question ? h("details", { class: "answer-asked" }, h("summary", { text: "What was asked" }), h("div", { class: "dec-question" }, ctx.prose(a.question))) : null,
       ),
@@ -837,8 +838,112 @@ export function createVisits(ctx) {
   const drafts = new Map();
   const outcomeText = (name) => name.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
+  /** Send an answer for this visit; resolves to an error message, or null when recorded. */
+  async function sendAnswer(run, visit, body) {
+    try {
+      const res = await fetch("/api/runs/" + run.id + "/visits/" + visit.n + "/answer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Overmaind-Token": document.querySelector('meta[name="overmaind-token"]')?.content ?? "" },
+        body: JSON.stringify({ ...body, asked: visit.decision.asked }),
+      });
+      const out = await res.json().catch(() => ({}));
+      return res.ok ? null : out.message || "The answer could not be recorded.";
+    } catch {
+      return "The viewer could not be reached. Try again.";
+    }
+  }
+
+  /**
+   * An extension's review: the person judges each published item, and the
+   * extension turns those verdicts into the step's outcome.
+   */
+  function reviewForm(run, visit) {
+    const d = visit.decision;
+    const r = d.review;
+    if (r.unavailable)
+      return h("p", { class: "dec-error" }, "This step asks for a ", h("b", { text: r.kind }), " review, but no enabled extension offers it here. Enable the extension, or tell ", visit.owner ? h("b", { text: visit.owner }) : "the agent working on this run", " what you decide.");
+    const key = run.id + "/" + visit.n + "@" + d.asked;
+    const draft = drafts.get(key) ?? { verdicts: {}, comments: {}, words: "", state: "idle", error: null };
+    drafts.set(key, draft);
+    const groups = [];
+    const rows = r.items.map((item) => {
+      const group = h(
+        "div",
+        { class: "dec-choices compact", role: "radiogroup", "aria-label": "Verdict on " + item.label },
+        r.verdicts.map((v) => {
+          const b = h("button", { type: "button", class: "dec-choice v-" + v.name, role: "radio", "aria-checked": "false" }, h("b", { text: v.label }));
+          b.dataset.verdict = v.name;
+          b.addEventListener("click", () => {
+            draft.verdicts[item.id] = v.name;
+            draft.error = null;
+            sync();
+          });
+          return b;
+        }),
+      );
+      group.dataset.item = item.id;
+      groups.push(group);
+      const comment = h("input", { type: "text", class: "dec-comment", maxlength: "2000", placeholder: "Comment on " + item.label + " (optional)", "aria-label": "Comment on " + item.label });
+      comment.value = draft.comments[item.id] ?? "";
+      comment.addEventListener("input", () => (draft.comments[item.id] = comment.value));
+      const look = item.preview
+        ? h("a", { class: "dec-item-look", href: item.url, target: "_blank", rel: "noopener", title: "Open " + item.label }, h("img", { src: item.preview, alt: item.label, loading: "lazy" }))
+        : h("a", { class: "dec-item-look file", href: item.url, target: "_blank", rel: "noopener", title: "Open " + item.label }, icon("external"));
+      return h("li", { class: "dec-item" }, look, h("div", { class: "dec-item-body" }, h("b", { text: item.label }), item.title && item.title !== item.label ? h("span", { class: "hint", text: item.title }) : null, group, comment));
+    });
+    const words = h("textarea", { class: "dec-words", id: "dec-words-" + visit.n, rows: "2", maxlength: "4000", placeholder: "Optional. Overall words for the next step." });
+    words.value = draft.words;
+    words.addEventListener("input", () => (draft.words = words.value));
+    const send = h("button", { type: "submit", class: "btn action" }, h("span"));
+    const error = h("p", { class: "dec-error", role: "alert" });
+    const sync = () => {
+      const sending = draft.state === "sending";
+      for (const g of groups)
+        for (const b of g.children) {
+          const on = draft.verdicts[g.dataset.item] === b.dataset.verdict;
+          b.classList.toggle("on", on);
+          b.setAttribute("aria-checked", String(on));
+          b.disabled = sending;
+        }
+      const judged = r.items.filter((i) => draft.verdicts[i.id]).length;
+      send.disabled = sending || judged < r.items.length;
+      send.firstChild.textContent = sending ? "Sending…" : judged < r.items.length ? "Judge every item (" + judged + " of " + r.items.length + ")" : "Send review";
+      error.textContent = draft.error ?? "";
+      error.hidden = !draft.error;
+    };
+    const form = h(
+      "form",
+      { class: "decision review", "aria-label": r.label },
+      d.question ? h("div", { class: "dec-question" }, ctx.prose(d.question)) : null,
+      h("p", { class: "dec-kind hint", text: r.label + " · " + r.items.length + (r.items.length === 1 ? " item" : " items") }),
+      h("ul", { class: "dec-items" }, rows),
+      h("label", { class: "dec-label", for: words.id, text: "Your words" }),
+      words,
+      error,
+      h("div", { class: "dec-send" }, send, h("span", { class: "hint", text: "The extension records your verdicts and picks the next step." })),
+    );
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (send.disabled) return;
+      draft.state = "sending";
+      draft.error = null;
+      sync();
+      const items = r.items.map((i) => ({ id: i.id, verdict: draft.verdicts[i.id], ...(draft.comments[i.id]?.trim() && { comment: draft.comments[i.id].trim() }) }));
+      const failed = await sendAnswer(run, visit, { review: { items }, words: draft.words.trim() || undefined });
+      if (failed) {
+        draft.state = "idle";
+        draft.error = failed;
+        if (form.isConnected) sync();
+      } else drafts.delete(key);
+      ctx.refresh();
+    });
+    sync();
+    return form;
+  }
+
   function decisionForm(run, visit) {
     const d = visit.decision;
+    if (d.review) return reviewForm(run, visit);
     const key = run.id + "/" + visit.n + "@" + d.asked;
     const draft = drafts.get(key) ?? { outcome: d.outcomes.length === 1 ? d.outcomes[0].name : null, words: "", state: "idle", error: null, focus: null };
     drafts.set(key, draft);
@@ -901,20 +1006,12 @@ export function createVisits(ctx) {
       draft.state = "sending";
       draft.error = null;
       sync();
-      try {
-        const res = await fetch("/api/runs/" + run.id + "/visits/" + visit.n + "/answer", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Overmaind-Token": document.querySelector('meta[name="overmaind-token"]')?.content ?? "" },
-          body: JSON.stringify({ outcome: draft.outcome, words: draft.words.trim() || undefined, asked: d.asked }),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(body.message || "The answer could not be recorded.");
-        drafts.delete(key);
-      } catch (e) {
+      const failed = await sendAnswer(run, visit, { outcome: draft.outcome, words: draft.words.trim() || undefined });
+      if (failed) {
         draft.state = "idle";
-        draft.error = e.message;
+        draft.error = failed;
         if (form.isConnected) sync();
-      }
+      } else drafts.delete(key);
       ctx.refresh();
     });
     sync();

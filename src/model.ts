@@ -107,6 +107,8 @@ export interface WaitAction {
 export interface Answer {
   outcome: string;
   words?: string;
+  /** A review kind's answer: the person's verdict on each item. */
+  review?: { kind: string; items: { id: string; verdict: string; comment?: string }[] };
   via: "viewer" | "relay";
   relay?: string;
   at: string;
@@ -134,6 +136,8 @@ export interface Visit {
     kind?: "approval" | "processing";
     /** Markdown a person reads before answering a decision. */
     question?: string;
+    /** The extension review kind the person answers with, such as `jam/catalog`. */
+    review?: string;
     until?: string;
   }[];
   /** A person's answer to the decision this visit waited on. */

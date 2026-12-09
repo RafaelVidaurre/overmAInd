@@ -1,5 +1,7 @@
 import { allowedToolUrl } from "../extensions.js";
-import { openDecision } from "../decisions.js";
+import { openDecision, reviewItems, type ReviewItem } from "../decisions.js";
+import { registry, type ReviewKind } from "../extensions.js";
+import { publicationMetadata, publicId } from "../publications.js";
 import { prose } from "./prose.js";
 import { descriptors, previewFor, artifactContent } from "./results.js";
 import { storage } from "../storage-format.js";
@@ -99,7 +101,38 @@ function blockedKind(session: Session): SessionDTO["blocked"] {
   return "other";
 }
 
-function decisionDTO(session: Session, run: Run, visit: Visit): VisitDTO["decision"] {
+function reviewDTO(db: DatabaseSync, project: string, run: Run, n: number, visit: Visit, kindId: string): NonNullable<VisitDTO["decision"]>["review"] {
+  let kind: ReviewKind | undefined;
+  try {
+    kind = registry(project).reviews.get(kindId);
+  } catch {
+    kind = undefined;
+  }
+  if (!kind) return { kind: kindId, label: kindId, unavailable: true, verdicts: [], items: [] };
+  const items = reviewItems(db, visit.publications ?? []);
+  const content = (item: ReviewItem, index: number) => "/api/runs/" + run.id + "/visits/" + n + "/attachments/" + item.publication + "/" + index + "/content";
+  return {
+    kind: kindId,
+    label: kind.label,
+    verdicts: kind.verdicts,
+    items: items.map((item) => {
+      // A model is judged by its still when the tool supplied one.
+      const preview = item.mediaType.startsWith("image/")
+        ? item.index
+        : publicationMetadata(db, (visit.publications ?? []).find((r) => publicId(r.receipt) === item.publication)!.receipt)?.artifacts.findIndex((a) => a.role === "preview" && a.mediaType.startsWith("image/"));
+      return {
+        id: item.id,
+        label: clip(item.label, 120),
+        title: clip(item.title, 160),
+        mediaType: item.mediaType,
+        url: content(item, item.index),
+        ...(preview !== undefined && preview >= 0 && { preview: content(item, preview) }),
+      };
+    }),
+  };
+}
+
+function decisionDTO(db: DatabaseSync, project: string, session: Session, run: Run, n: number, visit: Visit): VisitDTO["decision"] {
   const wait = openDecision(visit);
   const step = wait && stepOf(session, run, visit);
   if (!wait || !step || step.call || step.fork || step.check) return undefined;
@@ -107,6 +140,26 @@ function decisionDTO(session: Session, run: Run, visit: Visit): VisitDTO["decisi
     asked: wait.since,
     question: wait.question ? prose(wait.question) : null,
     outcomes: step.outcomes.map((name) => ({ name, ...(step.outcomeNotes?.[name] && { note: clip(step.outcomeNotes[name], 280) }) })),
+    ...(wait.review && { review: reviewDTO(db, project, run, n, visit, wait.review) }),
+  };
+}
+
+function answerReviewDTO(db: DatabaseSync, project: string, visit: Visit) {
+  const review = visit.answer?.review;
+  if (!review) return undefined;
+  let verdicts: ReviewKind["verdicts"] = [];
+  try {
+    verdicts = registry(project).reviews.get(review.kind)?.verdicts ?? [];
+  } catch {}
+  const items = new Map(reviewItems(db, visit.publications ?? []).map((i) => [i.id, i]));
+  return {
+    kind: review.kind,
+    items: review.items.map((j) => ({
+      label: clip(items.get(j.id)?.label ?? j.id, 120),
+      verdict: j.verdict,
+      verdictLabel: verdicts.find((v) => v.name === j.verdict)?.label ?? j.verdict,
+      comment: j.comment,
+    })),
   };
 }
 
@@ -131,7 +184,7 @@ function visitDTO(db: DatabaseSync, project: string, session: Session, run: Run,
     claimedSince: visit.owner?.since,
     released: transfer && !transfer.to ? { from: clip(transfer.from, 80), at: transfer.at } : undefined,
     waiting: wait ? { reason: clip(wait.reason, 280), since: wait.since, approval: wait.kind === "approval" || undefined, processing: wait.kind === "processing" || undefined, action } : null,
-    decision: canAct ? decisionDTO(session, run, visit) : undefined,
+    decision: canAct ? decisionDTO(db, project, session, run, n, visit) : undefined,
     answer: visit.answer
       ? {
           outcome: visit.answer.outcome,
@@ -139,6 +192,7 @@ function visitDTO(db: DatabaseSync, project: string, session: Session, run: Run,
           via: visit.answer.via,
           relay: visit.answer.relay && clip(visit.answer.relay, 120),
           at: visit.answer.at,
+          review: answerReviewDTO(db, project, visit),
           question: (() => {
             const asked = visit.waits?.findLast((w) => w.until === visit.answer!.at)?.question;
             return asked ? prose(asked) : undefined;

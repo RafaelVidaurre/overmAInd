@@ -7,21 +7,11 @@ import {
   type Visit,
 } from "../model.js";
 import { allowedToolUrl } from "../extensions.js";
-import type { Publication } from "../publications.js";
+import { publicationMetadata as metadata, publicId } from "../publications.js";
 
-const publicId = (receipt: string) =>
-  createHash("sha256")
-    .update("visit-result:" + receipt)
-    .digest("hex");
 const prefix = (run: string, n: number) =>
   `/api/runs/${run}/visits/${n}/attachments`;
 
-function metadata(db: DatabaseSync, receipt: string): Publication | undefined {
-  const row = db
-    .prepare("SELECT body FROM publications WHERE receipt = ?")
-    .get(receipt);
-  return row && JSON.parse(String(row.body));
-}
 
 export function previewFor(
   db: DatabaseSync,

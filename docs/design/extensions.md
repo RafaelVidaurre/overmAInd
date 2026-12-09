@@ -89,7 +89,57 @@ In the example, the run still routes on `retry` and downstream work still reads 
 
 ### Waiting for a human decision
 
-A decision needs no extension: a step can ask with `wait --question` and a person answers in the viewer (see the README and [ADR 0003](../adr/0003-people-answer-decisions-in-the-viewer.md)). A tool link is for a richer kind of review that the tool owns, such as Jam's item-by-item catalog review, until a review-kind capability lets the viewer draw it.
+A decision needs no extension: a step can ask with `wait --question` and a person answers in the viewer (see the README and [ADR 0003](../adr/0003-people-answer-decisions-in-the-viewer.md)). An extension can add a richer **review kind** with the `reviews/v1` capability, described below. A tool link remains for review a tool must host itself.
+
+### Review kinds (`reviews/v1`)
+
+A review kind lets a person judge each published item on a step, and lets the extension turn those verdicts into the step's outcome. The viewer draws the review; no extension code runs in the browser.
+
+```json
+{
+  "id": "jam",
+  "version": 1,
+  "capabilities": {
+    "reviews/v1": {
+      "kinds": {
+        "catalog": {
+          "label": "Catalog review",
+          "verdicts": [
+            { "name": "approved", "label": "Approve" },
+            { "name": "changes", "label": "Needs changes" },
+            { "name": "rejected", "label": "Reject" }
+          ],
+          "decide": ["node", "tools/jam/bin/jam.mjs", "overmaind-decide"]
+        }
+      }
+    }
+  }
+}
+```
+
+The kind's ID is `jam/catalog`. It has two to six verdicts. The producer publishes the items on the visit, then waits for the review:
+
+```sh
+overmaind wait RUN VISIT --claim KEY --reason "Review the concept" --question @brief.md \
+  --publication RECEIPT --relation made --review jam/catalog
+```
+
+Each published file on the visit is an item, except files whose role is `preview` or `note`; a model's `preview` still stands for the model. The person picks a verdict for every item, may comment on each, and may add overall words. The viewer passes the answer to the CLI, which runs the `decide` command in the project the way it runs a named check: no shell, ten-second limit, run and visit IDs in `OVERMAIND_RUN_ID` and `OVERMAIND_VISIT_ID`. It receives one JSON object on stdin:
+
+```json
+{
+  "run": "…", "visit": "…", "step": "paint", "kind": "jam/catalog",
+  "asked": "2026-12-09T10:38:01.416Z",
+  "outcomes": ["accepted", "revise"],
+  "words": "Close.",
+  "items": [
+    { "id": "3f2a…:day", "record": "concept/ember-cage/19", "type": "jam/concept", "title": "Ember cage · v19",
+      "slot": "day", "role": "view", "label": "Day", "verdict": "approved", "comment": null }
+  ]
+}
+```
+
+It records the verdicts in the tool's own store and prints `{"outcome": "revise", "result": {…}}` with one of the step's outcomes. The visit finishes with that outcome and the result, plus `words` when given; the verdicts are kept on the visit's answer. If the command fails, nothing is recorded and the person sees the error and can send again. The same answer can reach the command twice after an interruption, so key what it records on the visit ID and `asked`. An agent passing on a review given elsewhere uses `overmaind answer RUN VISIT --verdicts '{"items":[{"id":"…","verdict":"approved"}]}' --relay WHERE`. If the extension is disabled, the viewer says so and the step waits for an agent to relay the answer.
 
 A tool can supply a direct action link when it reports a wait. Configure its exact HTTP or HTTPS origin in `toolOrigins` in the project registry, or in a machine-local `.overmaind/extensions.local.json` containing `{"version":1,"toolOrigins":["https://review.example"]}`. `overmaind init` adds that local file to the project's ignore rules. Any authorized viewer user can follow the link. Keep claims and credentials out of the URL.
 

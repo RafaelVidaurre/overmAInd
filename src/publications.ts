@@ -18,6 +18,19 @@ import {
   type Visit,
 } from "./model.js";
 
+/** A publication's ID in the viewer: stable, and never the private receipt. */
+export const publicId = (receipt: string) =>
+  createHash("sha256")
+    .update("visit-result:" + receipt)
+    .digest("hex");
+
+export function publicationMetadata(db: DatabaseSync, receipt: string): Publication | undefined {
+  const row = db
+    .prepare("SELECT body FROM publications WHERE receipt = ?")
+    .get(receipt);
+  return row && JSON.parse(String(row.body));
+}
+
 const MiB = 1024 * 1024;
 const maximumFile = 50 * MiB;
 const maximumTotal = 64 * MiB;

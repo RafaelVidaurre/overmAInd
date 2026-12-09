@@ -1081,6 +1081,7 @@ function stepsPage() {
 
 const CAPABILITY_TEXT = {
   "visit-results/v1": { name: "Results on steps", what: "Kinds of result people can open on a step" },
+  "reviews/v1": { name: "Reviews", what: "Ways a person can judge each published item when a step asks" },
 };
 const PRESENTATION_TEXT = { image: "image", images: "images", model: "3D model", text: "text", file: "file" };
 const extensionName = (x) => x.title ?? (x.id ? x.id.charAt(0).toUpperCase() + x.id.slice(1) : x.file);
@@ -1142,6 +1143,7 @@ function extensionCard(x) {
             "ul",
             { class: "ext-rows" },
             c.types.map((t) => h("li", {}, h("b", { text: t.label }), h("span", { class: "ext-shows", text: "shown as " + t.presentations.map((p) => PRESENTATION_TEXT[p] ?? p).join(", ") }), h("code", { text: t.id }))),
+            (c.reviews ?? []).map((k) => h("li", {}, h("b", { text: k.label }), h("span", { class: "ext-shows", text: k.verdicts.join(" · ") }), h("code", { text: k.id }))),
           ),
         );
       }),

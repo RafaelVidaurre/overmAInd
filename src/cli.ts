@@ -34,7 +34,7 @@ import { display } from "./display.js";
 import { projectRoot } from "./project.js";
 import { Library, workflowDescription } from "./markdown.js";
 import { unreachedBindings } from "./reachability.js";
-import { answer, QUESTION_LIMIT } from "./decisions.js";
+import { answer, judgements, openDecision, QUESTION_LIMIT, reviewItems } from "./decisions.js";
 import { WorkflowCatalog } from "./viewer/catalog.js";
 import {
   destination,
@@ -52,7 +52,7 @@ import {
   view,
   waitFor,
 } from "./run.js";
-import { attempt, localStore, projectChecks, Store } from "./services.js";
+import { attempt, Checks, localStore, projectChecks, Store } from "./services.js";
 
 const help = `overmAInd · follow a Markdown workflow
 
@@ -88,12 +88,15 @@ const help = `overmAInd · follow a Markdown workflow
     --publication RECEIPT [--relation made|supplied|reviewed]   Attach to done or wait
     --approval                  Mark a wait as needing a person's decision
     --question TEXT|@FILE       Ask that decision in Markdown; a person answers in the viewer
+    --review KIND               Ask for an extension's review of each published item, e.g. jam/catalog
     --processing                Report that an external job is executing
     --clear                     End the wait and retain this visit and claim
     --action-url URL [--action-label TEXT]   Open a human action from a waiting visit
     --leave-unclaimed                  Complete and leave the next agent visit available
   answer RUN VISIT --outcome NAME [--words TEXT] --relay WHERE
                                    Pass on a person's answer to a decision they gave elsewhere
+  answer RUN VISIT --verdicts JSON [--words TEXT] --relay WHERE
+                                   Pass on a person's review: {"items":[{"id","verdict","comment"}]}
   history RUN                      Inspect visits, child IDs and routes
   cancel RUN                       End a root run and retain its history
   prune --before YYYY-MM-DD [--apply]
@@ -190,9 +193,10 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
       "action-url",
       "action-label",
       "question",
+      "review",
     ],
   },
-  answer: { min: 2, max: 2, flags: ["outcome", "words", "relay", "asked"] },
+  answer: { min: 2, max: 2, flags: ["outcome", "verdicts", "words", "relay", "asked"] },
   done: {
     min: 2,
     max: 2,
@@ -235,6 +239,8 @@ const OPTIONS = {
   relation: { type: "string" },
   reason: { type: "string" },
   question: { type: "string" },
+  review: { type: "string" },
+  verdicts: { type: "string" },
   words: { type: "string" },
   relay: { type: "string" },
   asked: { type: "string" },
@@ -354,10 +360,12 @@ function main() {
   const reference = publicationRef(values.publication, values.relation);
   requireThat(!(values.processing && (values.approval || values["action-url"])),
     "--processing cannot be combined with --approval or a human action URL.");
-  requireThat(values.question === undefined || !(values.processing || values["action-url"]),
-    "--question is answered in the viewer; a wait with --action-url is answered in its tool.");
+  requireThat((values.question === undefined && values.review === undefined) || !(values.processing || values["action-url"]),
+    "--question and --review are answered in the viewer; a wait with --action-url is answered in its tool.");
   const question = values.question === undefined ? undefined : text(values.question, "question", QUESTION_LIMIT);
-  requireThat(cmd !== "answer" || values.outcome, "Supply --outcome with the person's answer.");
+  requireThat(cmd !== "answer" || Boolean(values.outcome) !== Boolean(values.verdicts), "Supply --outcome with the person's answer, or --verdicts for a review.");
+  const reviewKind = values.review === undefined ? undefined : registry(root).reviews.get(values.review);
+  requireThat(values.review === undefined || reviewKind, "No enabled extension offers the review kind " + values.review + ". See overmaind extensions list.");
   requireThat(!values.clear || !(values.reason !== undefined || values.processing || values.approval || values.question !== undefined || values["action-url"] || reference),
     "Use wait --clear alone with the visit and claim.");
   const actionUrl = values["action-url"];
@@ -682,13 +690,18 @@ function main() {
                     (run.visits.indexOf(prior) + 1),
                 };
               if (cmd === "wait") {
+                requireThat(
+                  !reviewKind || reviewItems(db.db, [...(prior.publications ?? []), ...(reference ? [reference] : [])]).length,
+                  "Publish the items to review on this visit with --publication first.",
+                );
                 waitFor(
                   session,
                   prior.id,
                   values.clear ? null : values.reason ?? "",
                   action && { url: action.url!, label: action.label },
-                  values.processing ? "processing" : values.approval || question ? "approval" : undefined,
+                  values.processing ? "processing" : values.approval || question || reviewKind ? "approval" : undefined,
                   question,
+                  reviewKind && values.review,
                 );
                 attach(prior, reference);
                 return {
@@ -745,9 +758,44 @@ function main() {
           // The viewer marks the answers people give in it; any other caller
           // passes on an answer given elsewhere and says where.
           const via = process.env.OVERMAIND_ANSWERED_IN === "viewer" ? "viewer" : "relay";
-          const fresh = yield* attempt(() =>
-            answer(session, args[1], { outcome: values.outcome!, words: values.words, via, relay: values.relay, asked: values.asked }),
-          );
+          const common = { words: values.words, via, relay: values.relay, asked: values.asked } as const;
+          const prior = yield* attempt(() => recordFor(session, args[1]));
+          const asking = openDecision(prior);
+          let fresh: boolean;
+          if (values.verdicts !== undefined) {
+            // A review's outcome comes from the extension that offers it: it
+            // records the verdicts in its own tool and names the outcome.
+            const kindId = asking?.review ?? prior.answer?.review?.kind;
+            const kind = kindId ? registry(root).reviews.get(kindId) : undefined;
+            const items = yield* attempt(() => {
+              requireThat(kindId, "This step asks for one answer; use --outcome.");
+              requireThat(kind, "The extension that offers " + kindId + " is not enabled here.");
+              return judgements(reviewItems(db.db, prior.publications ?? []), kind!, json(values.verdicts, null));
+            });
+            const review = { kind: kindId!, items };
+            if (asking && (!values.asked || values.asked === asking.since)) {
+              const run = Object.values(session.runs).find((r) => r.visits.includes(prior))!;
+              const step = session.definitions[run.file].steps.find((x) => x.id === prior.step)!;
+              const listed = reviewItems(db.db, prior.publications ?? []);
+              const decided = yield* (yield* Checks).execute(
+                kind!.decide,
+                {
+                  run: run.id,
+                  visit: prior.id,
+                  step: prior.step,
+                  kind: kindId!,
+                  asked: asking.since,
+                  outcomes: step.outcomes,
+                  words: values.words?.trim() || null,
+                  items: listed.map((item, i) => ({ id: item.id, record: item.record, type: item.type, title: item.title, slot: item.slot, role: item.role, label: item.label, verdict: items[i].verdict, comment: items[i].comment ?? null })),
+                },
+                step.outcomes,
+                { run: run.id, visit: prior.id },
+              );
+              fresh = yield* attempt(() => answer(session, args[1], { ...common, outcome: decided.outcome, result: decided.result, review }));
+            } else fresh = yield* attempt(() => answer(session, args[1], { ...common, outcome: "", review }));
+          } else
+            fresh = yield* attempt(() => answer(session, args[1], { ...common, outcome: values.outcome! }));
           if (fresh) yield* advance(session);
           result = { answered: fresh, ...view(session) };
         } else {
