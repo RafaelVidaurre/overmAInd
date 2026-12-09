@@ -30,6 +30,9 @@ const state = {
   stepsError: null,
   stepDef: null,
   stepDefError: null,
+  /** What the project's extensions add, read when their page is open. */
+  extensions: null,
+  extensionsError: null,
   /** A step named by a workflow page's address, selected once its definition loads. */
   pendingStep: undefined,
   session: null,
@@ -105,6 +108,7 @@ function parseRoute() {
   if (/^#\/runs\/?$/.test(location.hash)) return { kind: "home", page: "runs" };
   if (/^#\/workflows\/?$/.test(location.hash)) return { kind: "home", page: "workflows" };
   if (/^#\/steps\/?$/.test(location.hash)) return { kind: "home", page: "steps" };
+  if (/^#\/extensions\/?$/.test(location.hash)) return { kind: "home", page: "extensions" };
   const folder = /^#\/steps\/folder\/(.+)$/.exec(location.hash);
   if (folder)
     try {
@@ -183,15 +187,17 @@ async function refresh() {
     try {
       const r = parseRoute();
       const key = routeKey(r);
-      const [runs, workflows, session, definition, steps, stepDef] = await Promise.all([
+      const wantsExtensions = r.kind === "home" && r.page === "extensions";
+      const [runs, workflows, session, definition, steps, stepDef, extensions] = await Promise.all([
         settle(getJSON("/api/runs")),
         settle(getJSON("/api/workflows")),
         isRunRoute(r) ? settle(getJSON("/api/runs/" + r.id)) : null,
         r.kind === "workflow" ? settle(getJSON("/api/workflows/" + encodeURIComponent(r.file))) : null,
         wantsSteps(r) ? settle(getJSON("/api/steps")) : null,
         r.kind === "step" ? settle(getJSON("/api/steps/" + encodeURIComponent(r.file))) : null,
+        wantsExtensions ? settle(getJSON("/api/extensions")) : null,
       ]);
-      const fetched = [runs, workflows, session, definition, steps, stepDef].filter((x) => x !== null);
+      const fetched = [runs, workflows, session, definition, steps, stepDef, extensions].filter((x) => x !== null);
       const failures = fetched.filter((x) => x.error).map((x) => x.error.message);
       if (runs.error) state.runsError = runs.error.message;
       else {
@@ -209,6 +215,10 @@ async function refresh() {
         state.steps = steps.value ?? [];
         state.stepsError = null;
       } else if (steps) state.stepsError = steps.error.message;
+      if (extensions && !extensions.error) {
+        state.extensions = extensions.value ?? null;
+        state.extensionsError = null;
+      } else if (extensions) state.extensionsError = extensions.error.message;
       if (failures.length === fetched.length) setLive("offline", "Offline");
       else if (failures.some((m) => STORAGE_ERRORS.includes(m))) setLive("offline", failures.find((m) => STORAGE_ERRORS.includes(m)));
       else if (!failures.length && streamOpen) setLive("live", "Live");
@@ -718,7 +728,7 @@ function skeletonPage() {
 
 function renderHome() {
   const page = destination();
-  document.title = (page === "workflows" ? "Workflows" : page === "steps" ? "Reusable steps" : page === "runs" ? "Runs" : "overmAInd") + ($("#project").textContent ? " · " + $("#project").textContent : "") + (page ? " · overmAInd" : "");
+  document.title = (page === "workflows" ? "Workflows" : page === "steps" ? "Reusable steps" : page === "extensions" ? "Extensions" : page === "runs" ? "Runs" : "overmAInd") + ($("#project").textContent ? " · " + $("#project").textContent : "") + (page ? " · overmAInd" : "");
   const body = mounted.body;
   body.dataset.page = page ?? "";
   if (state.runs === null && state.workflows === null) {
@@ -728,7 +738,7 @@ function renderHome() {
   }
   const search = page === "steps" ? stepSearch : wfSearch;
   const typing = document.activeElement === search ? [search.selectionStart, search.selectionEnd] : null;
-  body.replaceChildren(...(page === "workflows" ? workflowsPage() : page === "steps" ? stepsPage() : runsPage()).flat().filter(Boolean));
+  body.replaceChildren(...(page === "workflows" ? workflowsPage() : page === "steps" ? stepsPage() : page === "extensions" ? extensionsPage() : runsPage()).flat().filter(Boolean));
   if (typing && search.isConnected) {
     search.focus({ preventScroll: true });
     search.setSelectionRange(...typing);
@@ -974,6 +984,8 @@ function workflowsPage() {
           { cls: "internal-list" },
         )
       : null,
+    // A phone's top bar has no room for Extensions; this is its way in.
+    h("a", { class: "phone-only ext-way", href: "#/extensions" }, h("span", { text: "Extensions" }), h("span", { class: "hint", text: "What tools add to this project" })),
   ];
 }
 
@@ -1061,6 +1073,78 @@ function stepsPage() {
       ? h("div", { class: "wf-grid step-grid", role: "list" }, view.items.map(stepCard))
       : h("p", { class: "hint", text: q ? "No reusable step matches “" + q + "”." : "No reusable steps in this folder." }),
   ];
+}
+
+// ---------- extensions ----------
+
+const CAPABILITY_TEXT = {
+  "visit-results/v1": { name: "Results on steps", what: "Kinds of result people can open on a step" },
+};
+const PRESENTATION_TEXT = { image: "image", images: "images", model: "3D model", text: "text", file: "file" };
+const extensionName = (x) => x.title ?? (x.id ? x.id.charAt(0).toUpperCase() + x.id.slice(1) : x.file);
+
+function extensionsPage() {
+  const intro = h(
+    "p",
+    { class: "home-sub" },
+    "Tools that add to overmAInd in this project. Workflows run the same without them. The project chooses which to enable in ",
+    h("code", { text: ".overmaind/extensions.json" }),
+    ".",
+  );
+  const head = h("div", { class: "home-head" }, h("h1", { text: "Extensions" }), intro);
+  const view = state.extensions;
+  if (!view) return [head, state.extensionsError ? h("p", { class: "hint", text: "The project's extensions could not be read." }) : h("div", { class: "wf-grid" }, h("div", { class: "sk sk-card" }))];
+  const problems = view.problems.length
+    ? h("div", { class: "ext-problems", role: "alert" }, h("b", { text: "The extension settings have problems" }), h("ul", {}, view.problems.map((p) => h("li", { text: p }))))
+    : null;
+  const list = view.extensions.length
+    ? h("div", { class: "ext-list", role: "list" }, view.extensions.map(extensionCard))
+    : h("div", { class: "empty" }, h("p", {}, "No extensions are enabled. Workflows work fully without them. A tool that offers one adds it to ", h("code", { text: ".overmaind/extensions.json" }), " when you set the tool up in this project."));
+  const origin = (o) => h("li", {}, h("code", { text: o.origin }), h("span", { class: "ext-scope", text: o.scope === "machine" ? "this machine only" : "this project" }));
+  const settings =
+    view.toolOrigins.length || view.exportRoots.length
+      ? h(
+          "section",
+          { class: "ext-settings" },
+          h("h2", { text: "Project settings" }),
+          view.toolOrigins.length ? h("div", {}, h("h3", { text: "Waiting steps may link to" }), h("ul", { class: "ext-rows" }, view.toolOrigins.map(origin))) : null,
+          view.exportRoots.length ? h("div", {}, h("h3", { text: "Tools may publish files from" }), h("ul", { class: "ext-rows" }, view.exportRoots.map((d) => h("li", {}, h("code", { text: d + "/" }))))) : null,
+        )
+      : null;
+  return [head, problems, list, settings];
+}
+
+function extensionCard(x) {
+  const bad = x.problems.length > 0;
+  return h(
+    "article",
+    { class: "ext-card" + (bad ? " invalid" : ""), role: "listitem" },
+    h(
+      "div",
+      { class: "ext-top" },
+      h("h2", { text: extensionName(x) }),
+      bad ? chip("blocked", x.capabilities.some((c) => c.supported && c.types.length) ? "Partly working" : "Not working") : null,
+    ),
+    h("div", { class: "ext-meta" }, x.id ? h("code", { text: x.id }) : null, h("span", { text: x.file })),
+    x.description ? h("p", { class: "ext-desc", text: x.description }) : null,
+    x.capabilities
+      .filter((c) => c.supported)
+      .map((c) => {
+        const text = CAPABILITY_TEXT[c.name] ?? { name: c.name, what: "" };
+        return h(
+          "section",
+          { class: "ext-cap" },
+          h("h3", {}, h("span", { text: text.name }), h("code", { class: "ext-cap-id", text: c.name })),
+          text.what ? h("p", { class: "hint", text: text.what + ":" }) : null,
+          h(
+            "ul",
+            { class: "ext-rows" },
+            c.types.map((t) => h("li", {}, h("b", { text: t.label }), h("span", { class: "ext-shows", text: "shown as " + t.presentations.map((p) => PRESENTATION_TEXT[p] ?? p).join(", ") }), h("code", { text: t.id }))),
+          ),
+        );
+      }),
+    bad ? h("ul", { class: "ext-issues" }, x.problems.map((p) => h("li", { text: p }))) : null,
+  );
 }
 
 function stepCard(x) {
@@ -1280,7 +1364,7 @@ function syncNav() {
       badge.textContent = n ? String(n) : "";
       badge.className = "nav-count" + (key === "runs" && attention ? " hot" : "");
     }
-    a.setAttribute("aria-label", key === "runs" ? "Runs" + (attention ? ", " + attention + " need you" : live ? ", " + live + " open" : "") : key === "steps" ? "Reusable steps" : "Workflows");
+    a.setAttribute("aria-label", key === "runs" ? "Runs" + (attention ? ", " + attention + " need you" : live ? ", " + live + " open" : "") : key === "steps" ? "Reusable steps" : key === "extensions" ? "Extensions" : "Workflows");
   }
 }
 
@@ -2712,7 +2796,7 @@ function pageLabel(r) {
     if (r.category) return "Workflows · " + (r.category === OTHER ? "No category" : r.category);
     if (r.folder) return "Reusable steps · " + (r.folder === NO_FOLDER ? "No folder" : r.folder);
     const page = destination(r);
-    return page === "workflows" ? "Workflows" : page === "steps" ? "Reusable steps" : "Runs";
+    return page === "workflows" ? "Workflows" : page === "steps" ? "Reusable steps" : page === "extensions" ? "Extensions" : "Runs";
   }
   const title = $("#detail h1")?.textContent.trim();
   // A workflow page names the step selected on it, which Back restores.

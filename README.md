@@ -234,7 +234,7 @@ overmaind wait RUN VISIT --claim KEY --reason "Waiting for a decision" --action-
 overmaind done RUN VISIT --claim KEY --outcome OUTCOME --result JSON --leave-unclaimed
 ```
 
-The integration keeps the claim in its local service, retries delivery if interrupted, and leaves the next step available to an agent. The viewer opens the URL only when its origin is enabled in the project. Integrations can attach evidence with `--publication RECEIPT` on either command. See the [extension protocol](docs/design/extensions.md) for staging, registration and retention.
+The integration keeps the claim in its local service, retries delivery if interrupted, and leaves the next step available to an agent. The viewer opens the URL only when its origin is enabled in the project. Integrations can attach evidence with `--publication RECEIPT` on either command. See the [extension protocol](docs/design/extensions.md) for staging, registration and retention. The viewer's Extensions page lists what each enabled extension adds and any problem with its setup.
 
 ## Live viewer
 

@@ -9,6 +9,7 @@ import { Problem } from "../model.js";
 import { WorkflowCatalog } from "./catalog.js";
 import { ProjectRuns } from "./reader.js";
 import { projectInfo } from "./project-info.js";
+import { describeExtensions } from "../extensions.js";
 
 const ASSETS = new URL("../../assets/viewer/", import.meta.url);
 const TYPES: Record<string, string> = {
@@ -196,6 +197,8 @@ export function startViewer(options: ViewerOptions) {
       }
       if (path === "/api/project")
         return json(res, 200, projectInfo(options.project));
+      if (path === "/api/extensions")
+        return json(res, 200, describeExtensions(options.project));
       if (path === "/api/workflows" || path.startsWith("/api/workflows/"))
         return workflows(res, path);
       if (path === "/api/steps") return json(res, 200, catalog.listSteps());

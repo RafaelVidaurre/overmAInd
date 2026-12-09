@@ -33,6 +33,8 @@ An illustrative third-party manifest:
 {
   "id": "test-report",
   "version": 1,
+  "title": "Test reports",
+  "description": "Shows the failing tests a check found on the step that ran it.",
   "capabilities": {
     "visit-results/v1": {
       "types": {
@@ -45,6 +47,8 @@ An illustrative third-party manifest:
   }
 }
 ```
+
+A manifest may also carry a `title` (up to 80 characters) and a `description` (up to 600) for people. The viewer's **Extensions** page shows each enabled extension with its title, what each capability contributes and any problem, such as a missing manifest, a duplicate ID or an unsupported capability version. It also lists the allowed tool origins and export roots. A broken manifest is shown beside the others rather than hiding them.
 
 The type ID is `test-report/failure-report`. For Jam the corresponding types could be `jam/concept`, `jam/turnaround` and `jam/model`. A tool supplies its manifest and any producer code in its own distribution. Its setup command adds its single project entry idempotently and preserves other entries. This works with the skill-bundled CLI as well as a standalone install, without relying on npm module resolution from the CLI's install location. Resolve manifests relative to the project, require contained regular files, and reject duplicate extension IDs rather than applying a load-order override. Unknown capability versions disable just those contributions and appear in local diagnostics.
 

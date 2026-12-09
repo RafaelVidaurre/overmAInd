@@ -403,6 +403,32 @@ test("the header names the project after its repository and shows the checked-ou
   assert.match(info.detached, /^[0-9a-f]{7,}$/);
 });
 
+test("the extensions page lists what each enabled extension adds and reports each problem beside it", async (t) => {
+  const { project, viewer } = await fixture(t);
+  const base = await viewer();
+  assert.deepEqual((await getJSON(base, "/api/extensions")).body, { extensions: [], toolOrigins: [], exportRoots: [], problems: [] });
+  await mkdir(join(project, "tools"));
+  await writeFile(join(project, ".overmaind/extensions.json"), JSON.stringify({
+    version: 1, enabled: ["tools/studio.json", "tools/next.json", "tools/gone.json", "tools/copy.json"], exportRoots: ["exports"], toolOrigins: ["https://review.example"],
+  }));
+  await writeFile(join(project, ".overmaind/extensions.local.json"), JSON.stringify({ version: 1, toolOrigins: ["http://127.0.0.1:4321"] }));
+  const studio = { version: 1, id: "studio", title: "Studio", description: "Drafts and their reviews.", capabilities: { "visit-results/v1": { types: { draft: { label: "Draft", presentations: ["image", "file"] } } } } };
+  await writeFile(join(project, "tools/studio.json"), JSON.stringify(studio));
+  await writeFile(join(project, "tools/next.json"), JSON.stringify({ version: 2, id: "next", capabilities: {} }));
+  await writeFile(join(project, "tools/copy.json"), JSON.stringify({ ...studio, capabilities: { "later/v1": {} } }));
+  const { body } = await getJSON(base, "/api/extensions");
+  assert.deepEqual(body.extensions[0], {
+    file: "tools/studio.json", id: "studio", title: "Studio", description: "Drafts and their reviews.", problems: [],
+    capabilities: [{ name: "visit-results/v1", supported: true, types: [{ id: "studio/draft", label: "Draft", presentations: ["image", "file"] }] }],
+  });
+  assert.match(body.extensions[1].problems[0], /manifest version 2/);
+  assert.deepEqual(body.extensions[2].problems, ["The manifest file does not exist."]);
+  assert.match(body.extensions[3].problems.join(" "), /already uses the id studio.*later\/v1/);
+  assert.deepEqual(body.toolOrigins, [{ origin: "https://review.example", scope: "project" }, { origin: "http://127.0.0.1:4321", scope: "machine" }]);
+  assert.deepEqual(body.exportRoots, ["exports"]);
+  assert.deepEqual(body.problems, []);
+});
+
 test("viewer follows a live run with routes, loops and parallel children without exposing claims", async (t) => {
   const { project, cli, viewer } = await fixture(t);
   await writeFile(join(project, ".overmaind/workflows/release.md"), RELEASE);

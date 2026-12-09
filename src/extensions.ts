@@ -213,3 +213,141 @@ export function registry(root: string) {
   }
   return { ...config, extensions, types, diagnostics };
 }
+
+/** A capability as a person reads it, with what this extension contributes. */
+export interface CapabilityView {
+  name: string;
+  supported: boolean;
+  types: { id: string; label: string; presentations: string[] }[];
+}
+
+/** One enabled extension as a person reads it. Problems never hide the others. */
+export interface ExtensionView {
+  file: string;
+  id: string | null;
+  title: string | null;
+  description: string | null;
+  capabilities: CapabilityView[];
+  problems: string[];
+}
+
+export interface ExtensionsView {
+  extensions: ExtensionView[];
+  toolOrigins: { origin: string; scope: "project" | "machine" }[];
+  exportRoots: string[];
+  problems: string[];
+}
+
+const message = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
+
+const optionalText = (value: unknown, max: number) =>
+  typeof value === "string" && value.trim() && value.length <= max && !/[\x00-\x09\x0b-\x1f\x7f]/.test(value)
+    ? value.trim()
+    : null;
+
+/**
+ * What the project has enabled, read for display. Unlike `registry`, which
+ * refuses an invalid setup outright, this reports each problem beside the
+ * extension it belongs to so the rest stay visible.
+ */
+export function describeExtensions(root: string): ExtensionsView {
+  const view: ExtensionsView = { extensions: [], toolOrigins: [], exportRoots: [], problems: [] };
+  let doc: Record<string, unknown>, local: Record<string, unknown>;
+  try {
+    doc = configDocument(root, configFile);
+  } catch (error) {
+    view.problems.push(configFile + ": " + message(error));
+    doc = {};
+  }
+  try {
+    local = configDocument(root, ".overmaind/extensions.local.json");
+  } catch (error) {
+    view.problems.push(".overmaind/extensions.local.json: " + message(error));
+    local = {};
+  }
+  const list = (value: unknown, name: string) => {
+    try {
+      return strings(value ?? [], name);
+    } catch (error) {
+      view.problems.push(message(error));
+      return [];
+    }
+  };
+  for (const origin of list(doc.toolOrigins, "toolOrigins")) view.toolOrigins.push({ origin, scope: "project" });
+  for (const origin of list(local.toolOrigins, "toolOrigins")) view.toolOrigins.push({ origin, scope: "machine" });
+  for (const dir of list(doc.exportRoots, "exportRoots")) {
+    try {
+      projectPath(root, dir);
+      view.exportRoots.push(dir);
+    } catch (error) {
+      view.problems.push(dir + ": " + message(error));
+    }
+  }
+  const seen = new Set<string>();
+  for (const file of list(doc.enabled, "enabled")) {
+    const ext: ExtensionView = { file, id: null, title: null, description: null, capabilities: [], problems: [] };
+    view.extensions.push(ext);
+    let manifest: unknown;
+    try {
+      manifest = JSON.parse(readContained(root, projectPath(root, file), configLimit).toString("utf8"));
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      ext.problems.push(
+        error instanceof SyntaxError
+          ? "The manifest is not valid JSON."
+          : code === "ENOENT"
+            ? "The manifest file does not exist."
+            : code
+              ? "The manifest file cannot be read (" + code + ")."
+              : message(error),
+      );
+      continue;
+    }
+    if (!fields(manifest)) {
+      ext.problems.push("The manifest is not a JSON object.");
+      continue;
+    }
+    if (!identifier(manifest.id)) ext.problems.push("The manifest has no valid id.");
+    else if (seen.has(manifest.id as string)) ext.problems.push("Another enabled extension already uses the id " + manifest.id + ".");
+    else {
+      ext.id = manifest.id as string;
+      seen.add(ext.id);
+    }
+    ext.title = optionalText(manifest.title, 80);
+    ext.description = optionalText(manifest.description, 600);
+    if (manifest.version !== 1) {
+      ext.problems.push("This overmaind does not support manifest version " + String(manifest.version) + ".");
+      continue;
+    }
+    if (!fields(manifest.capabilities)) {
+      ext.problems.push("The manifest declares no capabilities.");
+      continue;
+    }
+    for (const [name, contribution] of Object.entries(manifest.capabilities)) {
+      const cap: CapabilityView = { name, supported: name === "visit-results/v1", types: [] };
+      ext.capabilities.push(cap);
+      if (!cap.supported) {
+        ext.problems.push("This overmaind does not support the capability " + name + ".");
+        continue;
+      }
+      if (!fields(contribution) || !fields(contribution.types)) {
+        ext.problems.push(name + " lists no result types.");
+        continue;
+      }
+      for (const [type, def] of Object.entries(contribution.types)) {
+        try {
+          requireThat(identifier(type) && fields(def), "Invalid result type " + type + ".");
+          cap.types.push({
+            id: (ext.id ?? "?") + "/" + type,
+            label: shortText(def.label, "label"),
+            presentations: strings(def.presentations, "presentations"),
+          });
+        } catch (error) {
+          ext.problems.push(message(error));
+        }
+      }
+    }
+  }
+  return view;
+}
