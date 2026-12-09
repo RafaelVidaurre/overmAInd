@@ -21,4 +21,4 @@ Use `call` with explicit `with` bindings for another workflow. Use `each` and `$
 
 Give every step a first sentence that says who does what from what; the viewer shows it on the step's card. Use an agent step for judgment or external work. Use `check: [executable, argument]` for a repeatable mechanical observation; the CLI runs it with bound JSON inputs on stdin. Plain checks report `pass` or `fail`.
 
-Validate through `overmaind validate NAME` and inspect the resolved routes with `show NAME`. For a live edit, consider which in-flight visits your change affects. Exercise meaningful paths with disposable inputs when the workflow's external actions permit it.
+Validate through `overmaind validate NAME` and inspect the resolved routes with `show NAME`. For a live edit, consider which in-flight visits your change affects: rewording a step leaves its finished visits standing, while changing what a step does restarts it, and only the latest round when the step repeats in a loop. `validate` also rejects a `$steps.NAME` binding that a route can reach before NAME has run. Exercise meaningful paths with disposable inputs when the workflow's external actions permit it.

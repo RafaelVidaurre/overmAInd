@@ -110,6 +110,8 @@ Each visit receives the workflow inputs by default and can see the previous resu
 | `$item` | Current list item while binding a per-item call |
 | `$$5` | Literal string `$5` |
 
+`overmaind validate` rejects a `$steps.NAME` binding unless NAME runs on every route from every start to the step that reads it, and a `$first.` or `$last.` field read at a step where a run can begin. Either would otherwise fail with “Missing value” only when a run takes that route. `$last` is the previous result only; the outcome that routed it is not part of it.
+
 A reported outcome chooses a route. The JSON result carries the work or evidence. An inline routing table declares its outcome labels.
 
 ### Reusable steps
@@ -209,7 +211,7 @@ For a check with named outcomes, also declare `outcomes`, exit 0, and print one 
 
 Run commands accept a discovery name such as `editorial/draft` or a project-relative Markdown path. `--project DIR` selects the project explicitly. Otherwise the CLI searches upward for the nearest project marker (`.overmaind` or `.git`) and uses the current directory if neither exists.
 
-Live edits take effect on the next advance. The CLI compares the work already visited with the new definition, preserves unaffected results and rejects a superseded visit ID. Call `next` for current instructions after a stale completion. Repeating an identical successful submission is safe. Superseded visits remain inspectable. If a definition is invalid, the command reports the error and the saved run remains available through `status`.
+Live edits take effect on the next advance. The CLI compares the work already visited with the new definition, preserves unaffected results and rejects a superseded visit ID. Rewording a step's title or instructions leaves its finished visits standing, and open visits show the new text. When a changed step repeats in a loop, only the latest round restarts; earlier rounds and the runs they called stay as they happened. Call `next` for current instructions after a stale completion. Repeating an identical successful submission is safe. Superseded visits remain inspectable. If a definition is invalid, the command reports the error and the saved run remains available through `status`.
 
 Runs live in a project-specific SQLite database under `$XDG_STATE_HOME/overmaind`, defaulting to `~/.local/state/overmaind`. Set `OVERMAIND_STATE_DIR` to choose another local state directory. A transaction covers the root and all its children. Cleanup affects run records and leaves workflow sources and produced files in place.
 

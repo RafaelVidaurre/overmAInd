@@ -65,6 +65,118 @@ test("run names identify instances and can change after completion without touch
   assert.equal((await cli("history", b.run)).name, undefined);
 });
 
+test("an option value may start with a dash, while a missing value is still reported", async (t) => {
+  const { cli, write } = await fixture(t);
+  await write("flow.md", "# Editorial\n\n## Write\n\nWrite the draft.");
+  const a = await cli("start", "flow.md");
+  // A key from another tool can start with "-": it reaches the claim check.
+  await assert.rejects(cli("done", a.run, a.visit, "--claim", "-not-the-key"), (e) => e.code === "CLAIM_REQUIRED");
+  await assert.rejects(cli("done", a.run, a.visit, "--claim", "--outcome", "done"), /ambiguous/);
+  await cli("wait", a.run, a.visit, "--claim", a.claim, "--reason", "- first item of a list");
+  assert.equal((await cli("history", a.run)).visits[0].waits.at(-1).reason, "- first item of a list");
+});
+
+test("validate rejects a binding to a step that may not have run on the way there", async (t) => {
+  const { cli, write } = await fixture(t);
+  // Every step gets a line of instructions after its flow block.
+  const flow = (body) => "# Fit\n\n```flow\ninputs: [painting]\noutputs:\n  fit: $steps.record\n```\n\n" + body.replace(/(```flow\n[\s\S]*?```\n)/g, "$1\nDo it.\n");
+  // The entry step reads a step that only runs later.
+  await write("later.md", flow(`## Measure
+
+\`\`\`flow
+id: measure
+with:
+  painting: $input.painting
+  recorded: $steps.record
+\`\`\`
+
+| Outcome | Next step |
+| --- | --- |
+| fits | [Record](#record) |
+| adjust | [Measure](#measure) |
+
+## Record
+
+\`\`\`flow
+id: record
+\`\`\`
+`));
+  await assert.rejects(cli("validate", "later.md"), (e) => /measure reads \$steps\.record, but record has not always run before it/.test(e.message));
+
+  // A join after a plan check reads a step on only one of its branches.
+  await write("join.md", flow(`## Plan
+
+\`\`\`flow
+id: plan
+outcomes: [seat, skip]
+\`\`\`
+
+| Outcome | Next step |
+| --- | --- |
+| seat | [Seat](#seat) |
+| skip | [Skip](#skip) |
+
+## Seat
+
+\`\`\`flow
+id: seat
+\`\`\`
+
+| Outcome | Next step |
+| --- | --- |
+| done | [Record](#record) |
+
+## Skip
+
+\`\`\`flow
+id: skip
+\`\`\`
+
+## Record
+
+\`\`\`flow
+id: record
+with:
+  seated: $steps.seat
+  plan: $steps.plan
+\`\`\`
+`));
+  const joined = await cli("validate", "join.md").catch((e) => e);
+  assert.match(joined.message, /record reads \$steps\.seat, but seat has not always run before it/);
+  assert.doesNotMatch(joined.message, /\$steps\.plan/, "the plan runs on every route to the join");
+
+  // Reading back round after round is fine once the step has run on every route,
+  // and $last is null where a run begins.
+  await write("loop.md", flow(`## Draft
+
+\`\`\`flow
+id: draft
+with:
+  previous: $last.notes
+\`\`\`
+
+## Record
+
+\`\`\`flow
+id: record
+with:
+  draft: $steps.draft
+outcomes: [again, done]
+\`\`\`
+
+| Outcome | Next step |
+| --- | --- |
+| again | [Draft](#draft) |
+| done | [Finish](#end) |
+`));
+  const loop = await cli("validate", "loop.md").catch((e) => e);
+  assert.match(loop.message, /draft reads a field of \$last, but nothing has run when a run begins there/);
+  assert.doesNotMatch(loop.message, /\$steps\.draft|outputs/);
+
+  await write("ok.md", flow("## Record\n\n```flow\nid: record\nwith:\n  painting: $input.painting\n```\n"));
+  assert.equal((await cli("validate", "ok.md")).valid, true);
+});
+
 test("single Markdown document, persistent loop visits, concurrent delivery and cleanup", async (t) => {
   const { project, cli } = await fixture(t);
   await cli("init");
@@ -193,7 +305,14 @@ test("live edits preserve unaffected work and reject stale completions, retainin
     (await cli("next", one.run, "--claim", two.claim)).visit,
     two.visit,
   );
+  // Rewording the step being worked on keeps its claim; the next read shows the new text.
   await write("f.md", flow("A", "B3", "C2"));
+  const reworded = await cli("next", one.run, "--claim", two.claim);
+  assert.equal(reworded.visit, two.visit);
+  assert.equal(reworded.instructions, "B3");
+  // Changing what the step does makes the claimed visit stale.
+  const counted = "```flow\noutcomes: [counted]\n```\n\nB3";
+  await write("f.md", flow("A", counted, "C2"));
   await assert.rejects(
     cli("done", one.run, two.visit, "--claim", two.claim),
     (e) => e.code === "STALE_VISIT",
@@ -208,7 +327,10 @@ test("live edits preserve unaffected work and reject stale completions, retainin
     "--claim",
     revised.claim,
   );
-  await write("f.md", flow("new A", "B3", "C2"));
+  // Rewording a finished step leaves its work standing.
+  await write("f.md", flow("new A", counted, "C2"));
+  assert.equal((await cli("next", one.run, "--claim", three.claim)).visit, three.visit);
+  await write("f.md", flow("```flow\noutcomes: [fine]\n```\n\nnew A", counted, "C2"));
   await assert.rejects(
     cli("done", one.run, three.visit, "--claim", three.claim),
     (e) => e.code === "STALE_VISIT",
@@ -218,6 +340,116 @@ test("live edits preserve unaffected work and reject stale completions, retainin
   assert.equal(changed.instructions, "new A");
   const log = await cli("history", one.run);
   assert.equal(log.visits.filter((x) => !x.superseded).length, 1);
+});
+
+test("an edit during a review loop restarts only the latest round and keeps the latest verdict", async (t) => {
+  const { cli, write } = await fixture(t);
+  const review = (draft, fold) => `# Review
+
+## Draft
+
+${draft}
+
+## Choose
+
+\`\`\`flow
+id: choose
+outcomes: [accepted, revise]
+\`\`\`
+
+A person chooses.
+
+| Outcome | Next step |
+| --- | --- |
+| accepted | [Finish](#end) |
+| revise | [Fold](#fold) |
+
+## Fold
+
+${fold}
+
+Fold the feedback.
+
+| Outcome | Next step |
+| --- | --- |
+| done | [Draft](#draft) |
+`;
+  await write("r.md", review("Draft it.", "```flow\nid: fold\n```"));
+  let w = await cli("start", "r.md");
+  const root = w.run;
+  for (const round of ["r1", "r2", "r3"]) {
+    w = await cli("done", root, w.visit, "--claim", w.claim);
+    w = await cli("done", root, w.visit, "--claim", w.claim, "--outcome", "revise", "--result", JSON.stringify({ verdict: round }));
+    if (round !== "r3") w = await cli("done", root, w.visit, "--claim", w.claim);
+  }
+  assert.equal(w.step, "fold");
+
+  // Rewording a step every round used leaves all of them standing.
+  await write("r.md", review("Draft it again.", "```flow\nid: fold\n```"));
+  assert.equal((await cli("next", root, "--claim", w.claim)).visit, w.visit);
+
+  // A real change to the fold sets aside only the open fold of round 3.
+  await write("r.md", review("Draft it again.", "```flow\nid: fold\nwith:\n  feedback: $steps.choose\n```"));
+  await assert.rejects(cli("done", root, w.visit, "--claim", w.claim), (e) => e.code === "STALE_VISIT");
+  const again = await cli("next", root);
+  assert.equal(again.step, "fold");
+  assert.deepEqual(again.inputs.feedback, { verdict: "r3" });
+  const visits = (await cli("history", root)).visits;
+  assert.equal(visits.filter((v) => v.superseded).length, 1);
+  assert.equal(visits.filter((v) => !v.superseded && v.step === "choose").length, 3, "every round's verdict stays");
+});
+
+test("changing a workflow called once per round restarts the call in the latest round only", async (t) => {
+  const { cli, write } = await fixture(t);
+  const edit = (flow) => `# Edit\n\n## Composite\n\n${flow}Composite the edit.\n`;
+  await write("edit.md", edit(""));
+  await write("fit.md", `# Fit
+
+## Measure
+
+\`\`\`flow
+id: measure
+outcomes: [fits, edit]
+\`\`\`
+
+Measure the fit.
+
+| Outcome | Next step |
+| --- | --- |
+| fits | [Finish](#end) |
+| edit | [Edit](#edit) |
+
+## Edit
+
+\`\`\`flow
+id: edit
+call: ./edit.md
+\`\`\`
+
+| Outcome | Next step |
+| --- | --- |
+| done | [Measure](#measure) |
+`);
+  let w = await cli("start", "fit.md");
+  const root = w.run;
+  const children = [];
+  for (let round = 0; round < 2; round++) {
+    w = await cli("done", root, w.visit, "--claim", w.claim, "--outcome", "edit");
+    children.push(w.activeRun);
+    w = await cli("done", root, w.visit, "--claim", w.claim);
+  }
+  assert.equal(w.step, "measure");
+
+  await write("edit.md", edit("Take care with the seams.\n\n"));
+  assert.equal((await cli("next", root, "--claim", w.claim)).visit, w.visit, "rewording the called step changes nothing");
+
+  await write("edit.md", edit("```flow\noutcomes: [composited]\n```\n\n"));
+  await assert.rejects(cli("done", root, w.visit, "--claim", w.claim), (e) => e.code === "STALE_VISIT");
+  const redo = await cli("next", root);
+  assert.equal(redo.step, "composite");
+  assert.equal(redo.activeRun, children[1], "the second round's call is redone");
+  const first = (await cli("history", children[0])).visits;
+  assert.ok(first.every((v) => !v.superseded), "the first round's call stays as it happened");
 });
 
 test("checks run only on advance; failure is recoverable; a conditional route can finish", async (t) => {
@@ -318,7 +550,10 @@ test("a completed child change reopens its call while preserving progress and ex
     '{"decision":"go","private":123}',
   );
   assert.deepEqual(parent.previous, { decision: "go" });
-  await write("child.md", child("Apply the revised criteria."));
+  // Rewording alone leaves the finished child standing.
+  await write("child.md", child("Decide now, carefully."));
+  assert.equal((await cli("next", first.run, "--claim", parent.claim)).visit, parent.visit);
+  await write("child.md", child("```flow\noutcomes: [decided]\n```\n\nApply the revised criteria."));
   await assert.rejects(
     cli("done", first.run, parent.visit, "--claim", parent.claim),
     (e) => e.code === "STALE_VISIT",
@@ -548,7 +783,7 @@ test("editing assigned work requires a handoff before another worker can start t
   const { cli, write } = await fixture(t);
   await write("f.md", "# Work\n\n## Build\n\nDo the original work.");
   const a = await cli("start", "f.md", "--agent", "first");
-  await write("f.md", "# Work\n\n## Build\n\nDo the revised work.");
+  await write("f.md", "# Work\n\n## Build\n\n```flow\noutcomes: [built]\n```\n\nDo the revised work.");
   assert.equal(
     (await cli("resume", a.run, "--agent", "other")).status,
     "handoff-required",

@@ -143,72 +143,116 @@ function retire(session: Session, run: Run) {
     for (const id of v.children) retire(session, session.runs[id]);
 }
 
+// A finished visit still stands when only the step's wording changed: it did
+// the same work. Compare with the title and instructions the visit ran with.
+function sameWork(step: Step, v: Visit) {
+  return (
+    signature(step) === v.signature ||
+    signature({ ...step, title: v.title, instructions: v.instructions }) === v.signature
+  );
+}
+
 // Replay the path actually taken. A change to an unvisited branch does not
 // erase work. Preserve invalidated visits as part of the historical record.
+//
+// A run that loops visits the same steps round after round. An edit sets
+// aside work from the earliest changed visit whose step does not come round
+// again, so the current round restarts under the new definition and earlier
+// rounds, with their called runs, stay as they happened.
 export function reconcile(session: Session, defs: Session["definitions"]) {
   if (session.finished || same(defs, session.definitions)) return;
   const root = session.runs[session.id];
   checkInputs(defs[root.file], root.inputs, root.start);
-  function replay(run: Run): boolean {
+
+  // Whether replaying a run under the new definitions would change it.
+  function changes(run: Run): boolean {
     const flow = defs[run.file];
+    const visits = live(run);
+    if (stale(run, flow, visits).length) return true;
+    const last = visits.at(-1);
+    const step = last && flow.steps.find((s) => s.id === last.step);
+    const done = last?.ended && step ? destination(flow, step, last.outcome!) === null : false;
+    const outputs = done ? bind(flow.outputs, context(run)) : undefined;
+    return JSON.stringify(outputs) !== JSON.stringify(run.outputs);
+  }
+
+  // Indexes of live visits that no longer match the definition: a step that
+  // is gone, changed, reached by a route that now goes elsewhere, or a
+  // finished call whose called run would change.
+  function stale(run: Run, flow: Workflow, visits: Visit[]): number[] {
+    const bad: number[] = [];
     let expected: string | null = entry(flow, run.start).step;
-    let invalid = false;
-    for (const v of live(run)) {
+    visits.forEach((v, i) => {
       const step = flow.steps.find((s) => s.id === v.step);
-      if (expected !== v.step || !step || signature(step) !== v.signature)
-        invalid = true;
-      if (!invalid && step && isCall(step)) {
+      let wrong = expected !== v.step || !step || !sameWork(step, v);
+      if (!wrong && step && isCall(step))
         for (const id of v.children) {
           const child = session.runs[id];
-          // A changed child interface invalidates the parent's call.
-          if (!sameInterface(defs[child.file], child)) {
-            invalid = true;
-            break;
-          }
-          const changed = replay(child);
-          if (v.ended && changed) {
-            // Keep the child run IDs and their independent progress. Revisit
-            // the join and the parent's downstream work with the new outputs.
-            if (!invalid) {
-              run.visits.push({
-                id: randomUUID(),
-                step: v.step,
-                title: step.title,
-                instructions: step.instructions,
-                revision: flow.revision,
-                signature: v.signature,
-                inputs: v.inputs,
-                previous: v.previous,
-                started: now(),
-                children: [...v.children],
-              });
-              v.superseded = now();
-            }
-            invalid = true;
+          if (!sameInterface(defs[child.file], child) || (v.ended && changes(child))) wrong = true;
+        }
+      if (wrong) bad.push(i);
+      expected = v.ended && step ? destination(flow, step, v.outcome!) : v.step;
+    });
+    return bad;
+  }
+
+  function replay(run: Run): boolean {
+    const flow = defs[run.file];
+    const visits = live(run);
+    const bad = stale(run, flow, visits);
+    const steps = visits.map((v) => v.step);
+    const from = bad.length
+      ? bad.find((i) => !steps.slice(i + 1).includes(steps[i])) ?? bad.at(-1)!
+      : visits.length;
+    let invalid = false;
+    let expected: string | null = entry(flow, run.start).step;
+    visits.forEach((v, i) => {
+      const step = flow.steps.find((s) => s.id === v.step);
+      if (i < from) {
+        if (step && !v.ended) {
+          // Open work reads the current wording.
+          v.title = step.title;
+          v.instructions = step.instructions;
+          if (isCall(step)) for (const id of v.children) replay(session.runs[id]);
+        }
+        if (v.ended && step) {
+          expected = destination(flow, step, v.outcome!);
+          // Only the last kept visit may take a route the edit changed;
+          // earlier ones are history.
+          if (i === from - 1 && v.next !== expected) {
+            (v.reroutes ??= []).push({ from: v.next ?? null, to: expected, revision: flow.revision });
+            v.next = expected;
           }
         }
+        return;
       }
-      if (v.superseded) continue;
-      if (invalid || !step) {
+      if (i === from && step && isCall(step) && v.ended && sameWork(step, v) && v.children.every((id) => sameInterface(defs[session.runs[id].file], session.runs[id]))) {
+        // Keep the child run IDs and their independent progress. Revisit
+        // the join and the parent's downstream work with the new outputs.
+        for (const id of v.children) replay(session.runs[id]);
+        run.visits.push({
+          id: randomUUID(),
+          step: v.step,
+          title: step.title,
+          instructions: step.instructions,
+          revision: flow.revision,
+          signature: v.signature,
+          inputs: v.inputs,
+          previous: v.previous,
+          started: now(),
+          children: [...v.children],
+        });
         v.superseded = now();
-        for (const id of v.children) retire(session, session.runs[id]);
-        continue;
+        invalid = true;
+        return;
       }
-      if (v.ended) {
-        expected = destination(flow, step, v.outcome!);
-        if (v.next !== expected) {
-          (v.reroutes ??= []).push({
-            from: v.next ?? null,
-            to: expected,
-            revision: flow.revision,
-          });
-          v.next = expected;
-        }
-      }
-    }
+      v.superseded = now();
+      for (const id of v.children) retire(session, session.runs[id]);
+      invalid = true;
+    });
     const previous = run.outputs;
     delete run.outputs;
-    if (expected === null && !invalid)
+    if (!invalid && visits.length && expected === null && visits.at(-1)!.ended)
       run.outputs = bind(flow.outputs, context(run));
     return invalid || JSON.stringify(previous) !== JSON.stringify(run.outputs);
   }

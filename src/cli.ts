@@ -33,6 +33,7 @@ import { storage } from "./storage-format.js";
 import { display } from "./display.js";
 import { projectRoot } from "./project.js";
 import { Library, workflowDescription } from "./markdown.js";
+import { unreachedBindings } from "./reachability.js";
 import { WorkflowCatalog } from "./viewer/catalog.js";
 import {
   destination,
@@ -194,41 +195,72 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
   prune: { min: 0, max: 0, flags: ["before", "apply"] },
 };
 
+const OPTIONS = {
+  project: { type: "string" },
+  json: { type: "boolean" },
+  version: { type: "boolean", short: "v" },
+  help: { type: "boolean", short: "h" },
+  input: { type: "string" },
+  start: { type: "string" },
+  name: { type: "string" },
+  agent: { type: "string" },
+  visit: { type: "string" },
+  claim: { type: "string" },
+  takeover: { type: "string" },
+  note: { type: "string" },
+  manifest: { type: "string" },
+  "dry-run": { type: "boolean" },
+  approval: { type: "boolean" },
+  processing: { type: "boolean" },
+  clear: { type: "boolean" },
+  "leave-unclaimed": { type: "boolean" },
+  "action-url": { type: "string" },
+  "action-label": { type: "string" },
+  publication: { type: "string" },
+  relation: { type: "string" },
+  reason: { type: "string" },
+  outcome: { type: "string" },
+  result: { type: "string" },
+  before: { type: "string" },
+  apply: { type: "boolean" },
+} as const;
+
+/**
+ * A value may start with "-": a claim key from another tool, or a note. The
+ * parser would read `--claim -x` as a missing value, so join such a pair into
+ * `--claim=-x` unless the next word is itself one of our options.
+ */
+function joinDashValues(argv: string[]): string[] {
+  const flags = new Set<string>();
+  for (const [name, o] of Object.entries(OPTIONS)) {
+    flags.add("--" + name);
+    if ("short" in o) flags.add("-" + o.short);
+  }
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--") {
+      out.push(...argv.slice(i));
+      break;
+    }
+    const name = arg.startsWith("--") && !arg.includes("=") ? arg.slice(2) : null;
+    const next = argv[i + 1];
+    if (name && OPTIONS[name as keyof typeof OPTIONS]?.type === "string" && next?.startsWith("-") && next !== "-" && !flags.has(next)) {
+      out.push(arg + "=" + next);
+      i++;
+    } else out.push(arg);
+  }
+  return out;
+}
+
 function main() {
   const {
     values,
     positionals: [cmd, ...args],
   } = parseArgs({
+    args: joinDashValues(process.argv.slice(2)),
     allowPositionals: true,
-    options: {
-      project: { type: "string" },
-      json: { type: "boolean" },
-      version: { type: "boolean", short: "v" },
-      help: { type: "boolean", short: "h" },
-      input: { type: "string" },
-      start: { type: "string" },
-      name: { type: "string" },
-      agent: { type: "string" },
-      visit: { type: "string" },
-      claim: { type: "string" },
-      takeover: { type: "string" },
-      note: { type: "string" },
-      manifest: { type: "string" },
-      "dry-run": { type: "boolean" },
-      approval: { type: "boolean" },
-      processing: { type: "boolean" },
-      clear: { type: "boolean" },
-      "leave-unclaimed": { type: "boolean" },
-      "action-url": { type: "string" },
-      "action-label": { type: "string" },
-      publication: { type: "string" },
-      relation: { type: "string" },
-      reason: { type: "string" },
-      outcome: { type: "string" },
-      result: { type: "string" },
-      before: { type: "string" },
-      apply: { type: "boolean" },
-    },
+    options: OPTIONS,
   });
   if (values.version && !cmd) {
     const { version } = JSON.parse(
@@ -446,7 +478,15 @@ function main() {
       }
       case "validate": {
         const files = args[0] ? [fileFor(args[0])] : lib.files();
-        for (const file of files) lib.graph(file);
+        // A binding that reads a step's result before that step can have run
+        // only fails at run time, on the route that skips it. Catch it here
+        // rather than when loading, so runs already under way keep working.
+        const unreached: string[] = [];
+        for (const file of files)
+          for (const problem of unreachedBindings(lib.graph(file)[file]))
+            unreached.push(file + ": " + problem);
+        if (unreached.length)
+          throw new Problem("INVALID", [...new Set(unreached)].join("\n"), { bindings: [...new Set(unreached)] });
         const steps = args[0] ? undefined : lib.stepFiles();
         for (const file of steps ?? []) lib.loadStep(file);
         return { valid: true, workflows: files, ...(steps && { steps }) };

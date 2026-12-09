@@ -9,6 +9,10 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to the next release
+
+Run storage remains format 3 and outstanding visit claims stay valid. Live edits change in two ways when a run next advances. Rewording a step's title or instructions no longer makes its visits stale: finished visits stand, and open visits keep their claim and show the new text. A real change to a step that repeats in a loop restarts only its latest round; earlier rounds and the child runs they called stay live. Runs that an older CLI already reconciled keep the visits it set aside. With mixed versions, an older CLI still treats a reworded step as changed and sets its visits aside, so upgrade every agent that advances a run before relying on rewording. `validate` now rejects `$steps.NAME` bindings that a route reaches before NAME runs; loading and running workflows is unchanged, so runs already under way continue. Option values may start with `-`, as in `--claim -abc`.
+
 ## Upgrading to 0.12.0
 
 Install the matching CLI and skills, then restart the viewer. Run storage remains format 3, and nothing is migrated. The viewer now lists the runs of every git worktree of its project's repository, each tagged with its worktree's branch; it reads their run databases read-only. A run of another worktree opens with the workflow it recorded. Rolling back to 0.11.0 only hides those runs again.

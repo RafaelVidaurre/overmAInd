@@ -555,7 +555,10 @@ test("the viewer explains when a workflow edit is waiting for its previous worke
   const file = join(project, ".overmaind", "workflows", "draft.md");
   await writeFile(file, "# Draft\n\n## Write\n\nWrite an invitation.\n");
   const work = await cli("start", "draft");
-  await writeFile(file, "# Draft\n\n## Write\n\nWrite a cancellation.\n");
+  // Rewording the step keeps the worker's claim; changing what it does needs a handoff.
+  await writeFile(file, "# Draft\n\n## Write\n\nWrite a warm invitation.\n");
+  assert.equal((await cli("resume", work.run)).status, "busy");
+  await writeFile(file, "# Draft\n\n## Write\n\n```flow\noutcomes: [written]\n```\n\nWrite a cancellation.\n");
   assert.equal((await cli("resume", work.run)).status, "handoff-required");
   const base = await viewer();
   const { body } = await getJSON(base, "/api/runs/" + work.run);
