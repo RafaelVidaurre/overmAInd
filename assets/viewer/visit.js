@@ -22,6 +22,7 @@ const GROUP_HEADING = { made: "Also made here", supplied: "Supplied", reviewed: 
 
 const isImage = (a) => /^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(a.mediaType ?? "");
 const isModel = (a) => /^model\/gltf-binary$/i.test(a.mediaType ?? "") || /\.glb$/i.test(a.name ?? "");
+const isAudio = (a) => /^audio\/(wav|mpeg|ogg)$/i.test(a.mediaType ?? "");
 const isText = (a) => /^text\/(plain|markdown|csv)\b/i.test(a.mediaType ?? "") || /^application\/json\b/i.test(a.mediaType ?? "");
 
 export function formatOf(a) {
@@ -33,6 +34,9 @@ export function formatOf(a) {
     "image/gif": "GIF",
     "image/avif": "AVIF",
     "model/gltf-binary": "GLB",
+    "audio/wav": "WAV",
+    "audio/mpeg": "MP3",
+    "audio/ogg": "Ogg",
     "text/plain": "Text",
     "text/markdown": "Markdown",
     "text/csv": "CSV",
@@ -97,6 +101,12 @@ function normalize(raw, index) {
     } else if (shown.length === 1) {
       att.pres = "image";
       att.main = take(shown[0]);
+    } else if (artifacts.some((a) => isAudio(a) && !used.has(a))) {
+      // Takes of a sound play one after another, each under its own label.
+      att.pres = "audio";
+      att.tracks = artifacts.filter((a) => isAudio(a) && !used.has(a));
+      att.tracks.forEach(take);
+      att.main = att.tracks[0];
     } else {
       const text = artifacts.find((a) => isText(a) && !used.has(a));
       if (text) {
@@ -117,8 +127,9 @@ const headlineOf = (list) => list?.find((a) => a.relation === "made") ?? list?.[
 
 function describe(att) {
   const m = att.main;
-  const fmt = att.pres === "group" ? att.images.length + " " + formatOf(m) : m ? formatOf(m) : "";
-  const size = att.pres === "group" ? bytes(att.images.reduce((n, a) => n + (a.size ?? 0), 0)) : bytes(m?.size);
+  const many = att.pres === "group" ? att.images : att.pres === "audio" && att.tracks.length > 1 ? att.tracks : null;
+  const fmt = many ? many.length + " " + formatOf(m) : m ? formatOf(m) : "";
+  const size = many ? bytes(many.reduce((n, a) => n + (a.size ?? 0), 0)) : bytes(m?.size);
   return [att.label, fmt, size].filter(Boolean).join(" · ");
 }
 
@@ -129,6 +140,7 @@ export function createVisits(ctx) {
   const images = new Map(); // placement|url -> {el, status}
   const thumbs = new Map(); // url -> {status, data}
   const models = new Map(); // key -> {status, progress, error, view, canvas, orbit, model}
+  const players = new Map(); // placement|url -> {el}; kept so a live refresh never stops playback
   const ui = { key: null, compare: false, stage: null, interact: false, filter: "all" };
   let version = 0;
   // Bounded caches for a long-lived viewer: recently used entries win, and
@@ -533,6 +545,31 @@ export function createVisits(ctx) {
     return wrap;
   }
 
+  function playerFor(art, label, placement) {
+    const key = placement + "|" + art.url;
+    const e = players.get(key) ?? { el: h("audio", { controls: true, preload: "metadata", src: art.url }) };
+    e.el.setAttribute("aria-label", label);
+    touch(players, key, e);
+    trim(players, 24);
+    return e.el;
+  }
+
+  function audioMedia(att, placement = "stage") {
+    return h(
+      "div",
+      { class: "audio-list" },
+      att.tracks.map((art) => {
+        const st = preState(art);
+        return h(
+          "figure",
+          { class: "audio-take" },
+          h("figcaption", {}, h("b", { text: art.label }), h("span", { class: "hint", text: [formatOf(art), bytes(art.size)].filter(Boolean).join(" · ") })),
+          st ? unavailable(art, st) : playerFor(art, att.title + " · " + art.label, placement),
+        );
+      }),
+    );
+  }
+
   function textMedia(art) {
     const st = preState(art);
     if (st) return unavailable(art, st);
@@ -630,6 +667,7 @@ export function createVisits(ctx) {
     if (att.pres === "image") return h("div", { class: "media" }, imageMedia(att.main, att.title, placement));
     if (att.pres === "group") return h("div", { class: "media" }, groupMedia(att, placement));
     if (att.pres === "text") return h("div", { class: "media stretch" }, textMedia(att.main));
+    if (att.pres === "audio") return h("div", { class: "media stretch" }, audioMedia(att));
     if (att.pres === "model") return modelMedia(att, placement);
     const st = preState(att.main);
     return h("div", { class: "media stretch" }, st && st !== "oversize" ? unavailable(att.main, st) : fileCard(att.main, "no preview for this format"));
@@ -710,7 +748,7 @@ export function createVisits(ctx) {
       );
     }
     const sideOf = (x, a) => {
-      const body = a.pres === "group" ? groupMedia(a, "cmp:" + x.n) : a.pres === "image" ? imageMedia(a.main, a.title, "cmp:" + x.n) : fileCard(a.main, "");
+      const body = a.pres === "group" ? groupMedia(a, "cmp:" + x.n) : a.pres === "image" ? imageMedia(a.main, a.title, "cmp:" + x.n) : a.pres === "audio" ? audioMedia(a, "cmp:" + x.n) : fileCard(a.main, "");
       return h("div", { class: "cmp-side" }, h("span", { class: "side-l", text: label(x) }), body);
     };
     return h("div", { class: "cmp" + (att.pres === "group" ? " cmp-group" : "") }, sideOf(prev, prevAtt), sideOf(v, att));
@@ -886,10 +924,12 @@ export function createVisits(ctx) {
       const comment = h("input", { type: "text", class: "dec-comment", maxlength: "2000", placeholder: "Comment on " + item.label + " (optional)", "aria-label": "Comment on " + item.label });
       comment.value = draft.comments[item.id] ?? "";
       comment.addEventListener("input", () => (draft.comments[item.id] = comment.value));
-      const look = item.preview
+      const look = /^audio\//.test(item.mediaType ?? "")
+        ? h("div", { class: "dec-item-look audio" }, playerFor(item, item.label, "review"))
+        : item.preview
         ? h("a", { class: "dec-item-look", href: item.url, target: "_blank", rel: "noopener", title: "Open " + item.label }, h("img", { src: item.preview, alt: item.label, loading: "lazy" }))
         : h("a", { class: "dec-item-look file", href: item.url, target: "_blank", rel: "noopener", title: "Open " + item.label }, icon("external"));
-      return h("li", { class: "dec-item" }, look, h("div", { class: "dec-item-body" }, h("b", { text: item.label }), item.title && item.title !== item.label ? h("span", { class: "hint", text: item.title }) : null, group, comment));
+      return h("li", { class: "dec-item" + (/^audio\//.test(item.mediaType ?? "") ? " audio" : "") }, look, h("div", { class: "dec-item-body" }, h("b", { text: item.label }), item.title && item.title !== item.label ? h("span", { class: "hint", text: item.title }) : null, group, comment));
     });
     const words = h("textarea", { class: "dec-words", id: "dec-words-" + visit.n, rows: "2", maxlength: "4000", placeholder: "Optional. Overall words for the next step." });
     words.value = draft.words;

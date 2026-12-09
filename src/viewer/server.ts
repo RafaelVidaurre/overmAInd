@@ -35,7 +35,7 @@ const HEARTBEAT_MS = 15000;
 
 const SECURITY_HEADERS = {
   "Content-Security-Policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
@@ -179,7 +179,7 @@ export function startViewer(options: ViewerOptions) {
     if (!content) return json(res, 404, { error: "NOT_FOUND" });
     const { mediaType, size, bytes, range } = content;
     if (content.unsatisfied) return send(res, 416, "", "text/plain", { "Content-Range": "bytes */" + size });
-    const inline = /^(image\/(png|jpeg|webp|gif)|model\/gltf-binary|text\/plain)$/.test(mediaType);
+    const inline = /^(image\/(png|jpeg|webp|gif)|audio\/(wav|mpeg|ogg)|model\/gltf-binary|text\/plain)$/.test(mediaType);
     const headers: Record<string, string> = {
       "Content-Length": String(range ? range.end - range.start + 1 : size),
       "Content-Disposition": inline ? "inline" : "attachment",

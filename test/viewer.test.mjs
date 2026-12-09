@@ -486,6 +486,59 @@ test("a person answers a decision in the viewer and the next agent receives thei
   assert.deepEqual(next.previous, { words: "Drop the towers." });
 });
 
+test("audio takes play in the viewer and can be judged in a review", async (t) => {
+  const { project, cli, viewer } = await fixture(t);
+  await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);
+  const { createHash } = await import("node:crypto");
+  await mkdir(join(project, "exports"));
+  // A tenth of a second of 8 kHz silence.
+  const samples = Buffer.alloc(800);
+  const wav = Buffer.alloc(44);
+  wav.write("RIFF", 0); wav.writeUInt32LE(36 + samples.length, 4); wav.write("WAVE", 8);
+  wav.write("fmt ", 12); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
+  wav.write("data", 36); wav.writeUInt32LE(samples.length, 40);
+  const take = Buffer.concat([wav, samples]);
+  await writeFile(join(project, "exports/take.wav"), take);
+  const sha256 = createHash("sha256").update(take).digest("hex");
+  await writeFile(join(project, ".overmaind/extensions.json"), JSON.stringify({ version: 1, enabled: ["tool.json"], exportRoots: ["exports"] }));
+  await writeFile(join(project, "decide.mjs"), `console.log(JSON.stringify({ outcome: "accepted", result: {} }));`);
+  await writeFile(join(project, "tool.json"), JSON.stringify({
+    version: 1, id: "studio", capabilities: {
+      "visit-results/v1": { types: { sound: { label: "Sound", presentations: ["audio", "file"] }, blob: { label: "Blob", presentations: ["file"] } } },
+      "reviews/v1": { kinds: { listen: { label: "Listening review", decide: [process.execPath, "./decide.mjs"], verdicts: [{ name: "keep" }, { name: "redo" }] } } },
+    },
+  }));
+  const stage = async (type, mediaType) => {
+    await writeFile(join(project, "manifest.json"), JSON.stringify({ type, record: "sound/1", title: "Door creak", artifacts: [{ role: "take", slot: "a", label: "Take A", file: "exports/take.wav", mediaType, sha256 }] }));
+    return cli("artifacts", "stage", "--manifest", "@manifest.json");
+  };
+  await assert.rejects(stage("studio/sound", "audio/ogg"), (e) => /Audio signature/.test(e.stdout + e.message));
+  const { receipt } = await stage("studio/sound", "audio/wav");
+  const { receipt: plain } = await stage("studio/blob", "audio/wav");
+  const work = await cli("start", "plan");
+  const asking = await cli("wait", work.run, work.visit, "--claim=" + work.claim, "--reason", "Listen to the takes",
+    "--review", "studio/listen", "--publication", receipt, "--relation", "made");
+  assert.deepEqual(asking.review.items.map((i) => i.label), ["Take A"]);
+  await cli("artifacts", "stage", "--manifest", "@manifest.json");
+
+  const base = await viewer();
+  const [sound] = (await getJSON(base, "/api/runs/" + work.run + "/visits/1/attachments")).body.attachments;
+  assert.equal(sound.artifacts[0].mediaType, "audio/wav");
+  const played = await fetch(new URL(sound.artifacts[0].url, base), { headers: { Range: "bytes=0-11" } });
+  assert.equal(played.status, 206);
+  assert.equal(played.headers.get("content-type"), "audio/wav");
+  assert.equal(played.headers.get("content-disposition"), "inline");
+  assert.match(played.headers.get("content-security-policy") ?? (await fetch(base)).headers.get("content-security-policy"), /media-src 'self'/);
+  const { review } = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0].decision;
+  assert.equal(review.items[0].mediaType, "audio/wav");
+  // A type that does not offer audio keeps the take as a download.
+  const other = await cli("start", "plan");
+  await cli("wait", other.run, other.visit, "--claim=" + other.claim, "--reason", "Look", "--publication", plain, "--relation", "made");
+  const [blob] = (await getJSON(base, "/api/runs/" + other.run + "/visits/1/attachments")).body.attachments;
+  assert.equal(blob.artifacts[0].mediaType, "application/octet-stream");
+});
+
 test("an extension's review: the person judges each item and the extension picks the outcome", async (t) => {
   const { project, cli, viewer } = await fixture(t);
   await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);

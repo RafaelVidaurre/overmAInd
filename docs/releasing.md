@@ -9,6 +9,10 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.15.0
+
+Install the matching CLI and skills, then restart the viewer. Storage, claims and runs are unchanged. Result types can list the `audio` presentation: WAV, MP3 and Ogg artifacts are checked by their file signature when published and the viewer plays them, including as review items. A publication staged by 0.14.x keeps its recorded media types, so audio it stored as a download stays a download. Rolling back to 0.14.1 keeps every run readable. 0.14.1 offers audio published by 0.15.0 as a download, and audio it publishes itself is stored as a download.
+
 ## Upgrading to 0.14.1
 
 Install the matching CLI and skills. Storage, claims and runs are as in 0.14.0. `wait --review` now also prints the items it asks about with their IDs, for agents that relay a review. A review kind's `decide` arguments that start with `./` or `../` now resolve against the manifest's folder instead of the project root; such a path must stay inside the project. A manifest that relied on 0.14.0 resolving `./` from the project root should name the path without `./` or relative to the manifest. 0.14.0 runs manifest-relative commands from the project root, so a tool that ships them needs 0.14.1.

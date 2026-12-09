@@ -89,6 +89,21 @@ async function publicMediaType(
       }
     }
   }
+  if (type === "audio/wav" || type === "audio/mpeg" || type === "audio/ogg") {
+    const isWav =
+      bytes.toString("ascii", 0, 4) === "RIFF" &&
+      bytes.toString("ascii", 8, 12) === "WAVE";
+    const isMpeg =
+      bytes.toString("ascii", 0, 3) === "ID3" ||
+      (bytes[0] === 255 && (bytes[1] & 0xe0) === 0xe0);
+    const isOgg = bytes.toString("ascii", 0, 4) === "OggS";
+    requireThat(
+      type === "audio/wav" ? isWav : type === "audio/mpeg" ? isMpeg : isOgg,
+      "Audio signature does not match the declared format.",
+    );
+    // The browser plays these natively; the size keeps playback responsive.
+    if (supports("audio") && size <= 25 * MiB) return type;
+  }
   if (type === "text/plain" && supports("text") && size <= 64 * 1024) {
     new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     return type;
