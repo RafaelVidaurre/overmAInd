@@ -9,6 +9,10 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.17.0
+
+Install the matching CLI and skills, then restart the viewer. Storage, claims and runs are unchanged. A question can also show a self-contained GLB model, which the viewer draws in its 3D viewer, and WAV, MP3 or Ogg audio, which it plays. Rolling back to 0.16.0 keeps every run readable; 0.16.0 shows each model or sound in a question as its caption in brackets.
+
 ## Upgrading to 0.16.0
 
 Install the matching CLI and skills, then restart the viewer. Storage, claims and runs are unchanged. `wait --question` publishes the PNG, JPEG and WebP images its Markdown names as `![caption](path)`, relative to the question file and inside the project, and the viewer draws them in the question. They are attached to the visit with the new relation `shown`, and the stored question names them as `figure:` references. A decision is now answered with one button per outcome. Rolling back to 0.15.0 keeps every run readable: 0.15.0 lists question images among the visit's results and shows each one in the question as its caption in brackets.

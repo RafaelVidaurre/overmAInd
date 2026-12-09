@@ -13,7 +13,7 @@ const markdown = unified().use(remarkParse).use(remarkGfm);
 const SAFE_LINK = /^(https?:|mailto:)/i;
 
 /** Finds the published image behind `figure:SLOT` while one text is converted. */
-type Figures = (slot: string) => { src: string; label: string } | null;
+type Figures = (slot: string) => { src: string; label: string; kind: "image" | "model" | "audio"; size: number } | null;
 let figures: Figures | undefined;
 
 function inline(nodes: PhrasingContent[]): InlineDTO[] {
@@ -46,7 +46,7 @@ function inline(nodes: PhrasingContent[]): InlineDTO[] {
         break;
       case "image": {
         const shown = node.url.startsWith("figure:") ? figures?.(node.url.slice(7)) : null;
-        out.push(shown ? { t: "img", src: shown.src, alt: node.alt || shown.label } : { t: "text", v: node.alt ? "[" + node.alt + "]" : "" });
+        out.push(shown ? { t: "img", src: shown.src, alt: node.alt || shown.label, kind: shown.kind, size: shown.size } : { t: "text", v: node.alt ? "[" + node.alt + "]" : "" });
         break;
       }
       case "html":

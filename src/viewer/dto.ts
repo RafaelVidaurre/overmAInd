@@ -163,7 +163,8 @@ export type InlineDTO =
   | { t: "code"; v: string }
   | { t: "strong" | "em" | "del"; c: InlineDTO[] }
   | { t: "link"; href: string | null; c: InlineDTO[] }
-  | { t: "img"; src: string; alt: string }
+  /** A file shown with a question: drawn as an image, a 3D model or a player. */
+  | { t: "img"; src: string; alt: string; kind: "image" | "model" | "audio"; size: number }
   | { t: "br" };
 
 export type BlockDTO =

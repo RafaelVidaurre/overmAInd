@@ -328,9 +328,10 @@ const FIGURE_LIMIT = 16;
 const EXTERNAL = /^([a-z][a-z0-9+.-]*:|\/\/|#)/i;
 
 /**
- * Publish the local images a question's Markdown shows, so the person sees
- * them where they decide. Each `![alt](path)` naming a PNG, JPEG or WebP file
- * in the project becomes `![alt](figure:fN)`; the images are one publication.
+ * Publish the local files a question's Markdown shows, so the person sees
+ * them where they decide. Each `![alt](path)` naming an image (PNG, JPEG,
+ * WebP), a self-contained GLB model or audio (WAV, MP3, Ogg) in the project
+ * becomes `![alt](figure:ID/fN)`; the files are one publication.
  * Paths are relative to `base`, the folder of the question file.
  */
 export async function prepareFigures(root: string, markdown: string, base: string) {
@@ -363,14 +364,20 @@ export async function prepareFigures(root: string, markdown: string, base: strin
     requireThat(isWithin(root, image.path), "The question shows an image outside the project: " + image.path);
     const bytes = readContained(root, image.path, Math.min(maximumFile, maximumTotal - total));
     total += bytes.length;
+    const ascii = (from: number, to: number) => bytes.toString("ascii", from, to);
     const declared =
       bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ? "image/png"
       : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 ? "image/jpeg"
-      : bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP" ? "image/webp"
+      : ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP" ? "image/webp"
+      : ascii(0, 4) === "glTF" ? "model/gltf-binary"
+      : ascii(0, 4) === "RIFF" && ascii(8, 12) === "WAVE" ? "audio/wav"
+      : ascii(0, 4) === "OggS" ? "audio/ogg"
+      : ascii(0, 3) === "ID3" || (bytes[0] === 255 && (bytes[1] & 0xe0) === 0xe0) ? "audio/mpeg"
       : undefined;
-    requireThat(declared, "The question shows a file that is not a PNG, JPEG or WebP image: " + image.path);
-    const mediaType = await publicMediaType(declared, bytes, ["image"]);
-    requireThat(mediaType === declared, "The question shows an image too large to display: " + image.path);
+    requireThat(declared, "The question shows a file that is not an image (PNG, JPEG, WebP), a GLB model or audio (WAV, MP3, Ogg): " + image.path);
+    // The same checks as any publication: the viewer must be able to draw it.
+    const mediaType = await publicMediaType(declared, bytes, ["image", "model", "audio"]);
+    requireThat(mediaType === declared, "The question shows a file the viewer cannot display (too large, or a model that references other files): " + image.path);
     const slot = "f" + (slots.size + 1);
     slots.set(image.path, slot);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -379,7 +386,7 @@ export async function prepareFigures(root: string, markdown: string, base: strin
     blobs.set(sha256, bytes);
   }
   const record = "figures/" + digest({ artifacts }).slice(0, 32);
-  const body: Publication = { type: FIGURE_TYPE, record, title: "Images in the question", label: "Figure", artifacts };
+  const body: Publication = { type: FIGURE_TYPE, record, title: "Shown in the question", label: "Figure", artifacts };
   const receipt = digest(body);
   // A question asked again shows new images, so each reference names its publication.
   const owner = publicId(receipt).slice(0, 16);
@@ -388,7 +395,7 @@ export async function prepareFigures(root: string, markdown: string, base: strin
     const alt = image.alt.replace(/[[\]\\]/g, "\\$&");
     out = out.slice(0, image.start) + "![" + alt + "](figure:" + owner + "/" + slots.get(image.path) + ")" + out.slice(image.end);
   }
-  const first = artifacts[0];
-  const thumbnail = await createThumbnail(blobs.get(first.sha256)!, first.mediaType);
+  const still = artifacts.find((a) => a.mediaType.startsWith("image/"));
+  const thumbnail = still ? await createThumbnail(blobs.get(still.sha256)!, still.mediaType) : undefined;
   return { markdown: out, prepared: { body, receipt, blobs, thumbnail } as Prepared };
 }

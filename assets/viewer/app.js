@@ -535,11 +535,16 @@ function inlineNodes(list) {
       case "br":
         return h("br");
       case "img":
-        return figureButton(n);
+        return figureOf(n);
       default:
         return null;
     }
   });
+}
+
+/** A file a question shows: an image to enlarge, a 3D model to turn, or a sound to play. */
+function figureOf(n) {
+  return n.kind === "model" || n.kind === "audio" ? visitView.questionMedia(n) : figureButton(n);
 }
 
 /** An image a question shows: opens full size over the page. */
@@ -574,10 +579,13 @@ function blockNodes(list) {
       {
         // A line of images is a figure, or a gallery when there are several,
         // each captioned with its alt text.
-        const images = b.c.filter((n) => n.t === "img");
-        if (images.length && b.c.every((n) => n.t === "img" || n.t === "br" || (n.t === "text" && !n.v.trim()))) {
-          const one = (n) => h("figure", { class: "prose-figure" }, figureButton(n), n.alt ? h("figcaption", { text: n.alt }) : null);
-          return images.length === 1 ? one(images[0]) : h("div", { class: "prose-gallery" }, images.map(one));
+        const shown = b.c.filter((n) => n.t === "img");
+        if (shown.length && b.c.every((n) => n.t === "img" || n.t === "br" || (n.t === "text" && !n.v.trim()))) {
+          const one = (n) => h("figure", { class: "prose-figure" + (n.kind && n.kind !== "image" ? " wide " + n.kind : "") }, figureOf(n), n.alt ? h("figcaption", { text: n.alt }) : null);
+          // Pictures side by side make a gallery; a model or a sound takes the full width.
+          if (shown.length === 1) return one(shown[0]);
+          if (shown.every((n) => !n.kind || n.kind === "image")) return h("div", { class: "prose-gallery" }, shown.map(one));
+          return h("div", { class: "prose-stack" }, shown.map(one));
         }
         return h("p", {}, inlineNodes(b.c));
       }

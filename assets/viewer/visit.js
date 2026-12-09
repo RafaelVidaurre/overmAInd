@@ -554,6 +554,13 @@ export function createVisits(ctx) {
     return e.el;
   }
 
+  /** A 3D model or a sound shown with a question, drawn as the stage draws results. */
+  function questionMedia(n) {
+    const art = { url: n.src, size: n.size, label: n.alt, name: n.alt, slot: "figure", mediaType: n.kind === "model" ? "model/gltf-binary" : "audio/*", state: "available" };
+    if (n.kind === "audio") return h("div", { class: "q-audio" }, playerFor(art, n.alt, "question"));
+    return h("div", { class: "q-model" }, modelMedia({ main: art, preview: null, title: n.alt }, "question"));
+  }
+
   function audioMedia(att, placement = "stage") {
     return h(
       "div",
@@ -1479,6 +1486,7 @@ export function createVisits(ctx) {
     render,
     actionButton,
     waitBanner,
+    questionMedia,
     thumb,
     attemptNumber,
     retryOffline,

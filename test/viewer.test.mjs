@@ -498,8 +498,16 @@ test("a question shows the images its Markdown names, with no extension", async 
   const ask = (body) => writeFile(join(project, "notes/brief.md"), body).then(() =>
     cli("wait", work.run, work.visit, "--claim=" + work.claim, "--reason", "Confirm the noise", "--question", "@notes/brief.md"));
   await assert.rejects(ask("![x](../../outside.png)"), (e) => /outside the project/.test(e.stdout + e.message));
-  await assert.rejects(ask("![x](data.txt)"), (e) => /not a PNG, JPEG or WebP/.test(e.stdout + e.message));
-  await ask("Where the noise is:\n\n![Marked plates](marked.png)\n\nKeep ![inline](./marked.png) and ![remote](https://example.com/a.png).");
+  await assert.rejects(ask("![x](data.txt)"), (e) => /not an image/.test(e.stdout + e.message));
+  // A self-contained GLB and a WAV are shown too.
+  const json = Buffer.from(JSON.stringify({ asset: { version: "2.0" } }).padEnd(28, " "));
+  const glb = Buffer.alloc(20 + json.length);
+  glb.write("glTF", 0); glb.writeUInt32LE(2, 4); glb.writeUInt32LE(glb.length, 8); glb.writeUInt32LE(json.length, 12); glb.writeUInt32LE(0x4e4f534a, 16); json.copy(glb, 20);
+  await writeFile(join(project, "notes/cage.glb"), glb);
+  const wav = Buffer.alloc(44 + 80);
+  wav.write("RIFF", 0); wav.writeUInt32LE(36 + 80, 4); wav.write("WAVE", 8);
+  await writeFile(join(project, "notes/creak.wav"), wav);
+  await ask("Where the noise is:\n\n![Marked plates](marked.png)\n\nKeep ![inline](./marked.png) and ![remote](https://example.com/a.png).\n\n![Cage](cage.glb) ![Creak](creak.wav)");
 
   const base = await viewer();
   const visit = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0];
@@ -509,6 +517,8 @@ test("a question shows the images its Markdown names, with no extension", async 
   assert.equal(figure.alt, "Marked plates");
   assert.equal(visit.decision.question[2].c[1].src, figure.src, "the same file is published once");
   assert.deepEqual(visit.decision.question[2].c.at(-2), { t: "text", v: "[remote]" });
+  assert.deepEqual(visit.decision.question[3].c.filter((n) => n.t === "img").map((n) => [n.alt, n.kind, n.size]), [["Cage", "model", glb.length], ["Creak", "audio", wav.length]]);
+  assert.equal(figure.kind, "image");
   const image = await fetch(new URL(figure.src, base));
   assert.equal(image.headers.get("content-type"), "image/png");
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
