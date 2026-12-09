@@ -29,3 +29,23 @@ People and agents use overmAInd to define reusable project workflows in Markdown
 **Claim** — The capability held by the agent responsible for a **visit**. A handoff releases it; a takeover replaces it after the previous worker stops.
 
 **Fork** — A **step** that starts named child **runs**. The parent continues once every branch has returned its outputs.
+
+### People
+
+**Decision** — A question a waiting **visit** puts to a person: pick one of the step's **outcomes**, optionally with their own words. An agent can relay a person's answer but never gives one.
+_Avoid_: approval, verdict
+
+**Review** — A **decision** about work a step produced, which the person examines before choosing an **outcome**. Reviews need no **extension**; an extension can add a richer kind of review, such as judging each published item on its own.
+_Avoid_: approval, sign-off
+
+**Review kind** — A way of examining work during a **review**, contributed by an **extension** as a **capability**. The extension turns the person's judgements into the step's outcome.
+
+### Extensions
+
+**Extension** — A tool's declaration of what it adds to overmAInd. A project chooses which extensions to enable; a **workflow** behaves the same with none.
+_Avoid_: plugin, integration, add-on
+
+**Capability** — A versioned kind of contribution an **extension** can make, such as publishing results on a **visit**.
+
+**Publication** — Material a tool deliberately shows on a **visit** for people to inspect, such as an image, a model or a report. It never changes the visit's **outcome**.
+_Avoid_: attachment, artifact (for the whole), output
