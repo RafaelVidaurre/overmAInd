@@ -9,6 +9,10 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.20.0
+
+Install the matching CLI and skills, then restart the viewer. Storage, claims and runs are unchanged. A review kind can set `"items": "publications"` so that each publication is one item with one verdict, its files shown as views. Earlier releases ignore the field and judge each file, so a manifest that sets it works on both. When a project enables a manifest that sets it, a review already waiting changes from one item per file to one item per publication: reload a viewer page opened before, and an agent relaying verdicts with the old item IDs is told the current ones. Answers already given keep their verdicts and labels. Rolling back to 0.19.0 judges each file again.
+
 ## Upgrading to 0.19.0
 
 Install the matching CLI and skills, then restart the viewer. Storage, claims and runs are unchanged. A question can show MP4 and WebM clips with `![caption](clip.mp4)`, and a result type that lists the new `video` presentation has its MP4 and WebM artifacts played on the visit and judged as review items. Files a question shows are no longer review items: a review asked with a question that shows files has fewer items after the upgrade. A viewer page loaded before the restart, or an agent relaying verdicts that include such a file, gets "Judge only the items on this step"; reload the page, or relay verdicts for the listed items only. Rolling back to 0.18.1 keeps every run readable: it offers clips as downloads and shows a clip in a question as its caption in brackets.

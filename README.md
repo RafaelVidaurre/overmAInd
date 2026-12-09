@@ -7,19 +7,19 @@ overmAInd is a local CLI for following workflows written in Markdown. An agent i
 With Node.js 24+ and npm installed, run the skills installer from the project where the agent works. Install the current release:
 
 ```sh
-npx skills add RafaelVidaurre/overmAInd@v0.19.0
+npx skills add RafaelVidaurre/overmAInd@v0.20.0
 ```
 
 Select `overmaind-author`, `overmaind-run`, or both, and choose your agent. Then ask **“Use overmaind-author to create a draft workflow”** or **“Use overmaind-run to follow the draft workflow.”** Each skill includes the built CLI. The first invocation can fetch runtime dependencies into npm's cache. Workflows and run state belong to the project where the agent runs the command.
 
-You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.19.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
+You can also give the installer a direct HTTPS URL to the `overmaind-skills-0.20.0.tgz` release archive. For a downloaded file, extract it, then run `npx skills add <extracted-directory>/package/skills` from your project. The [skills CLI installation reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add) covers project and global installation.
 
 ### Standalone terminal command
 
 To put `overmaind` on your shell's PATH, install the prebuilt CLI from GitHub:
 
 ```sh
-npm install --global https://github.com/RafaelVidaurre/overmaind/releases/download/v0.19.0/overmaind-0.19.0.tgz
+npm install --global https://github.com/RafaelVidaurre/overmaind/releases/download/v0.20.0/overmaind-0.20.0.tgz
 overmaind --version
 ```
 
@@ -30,7 +30,7 @@ Choose a tag from the [release notes](https://github.com/RafaelVidaurre/overmAIn
 
 Each installed skill runs a release-specific CLI archive so npm caches different releases separately. Use its documented command prefix with `--version` to see the active runtime. `overmaind --version` reports the standalone executable on your PATH. Restart a running viewer after updating it, then refresh any open viewer tabs.
 
-Version 0.19.0 can resume runs created by 0.1.0 through 0.18.1, including outstanding visit claims. Upgrading from 0.5.0 or later keeps storage format 3. For older versions, stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
+Version 0.20.0 can resume runs created by 0.1.0 through 0.19.0, including outstanding visit claims. Upgrading from 0.5.0 or later keeps storage format 3. For older versions, stop older writers and back up your run state before upgrading. [Backup and rollback instructions](docs/releasing.md#upgrading-to-050).
 
 ## Use it in your project
 
@@ -237,7 +237,7 @@ Files in the question are shown with it: `![Noise map](noise-map.png)` publishes
 overmaind answer RUN VISIT --outcome revise --words "Drop the props stage" --relay "chat with the producer"
 ```
 
-An extension can add a richer kind of review, such as judging each published image on its own as approved, needing changes or rejected. The step publishes the items and waits with `--review KIND`, for example `--review jam/catalog`; the viewer shows one item large at a time with its verdicts and a comment box, a strip of every item with its verdict, a side-by-side view to compare them and a full-screen view. The arrow keys move between items and the number keys pick a verdict and go on to the next item still to judge. The extension turns the verdicts into the step's outcome. See [review kinds](docs/design/extensions.md#review-kinds-reviewsv1).
+An extension can add a richer kind of review, such as judging each published image on its own as approved, needing changes or rejected. The step publishes the items and waits with `--review KIND`, for example `--review jam/catalog`; the viewer shows one item large at a time with its verdicts and a comment box, a strip of every item with its verdict, a side-by-side view to compare them and a full-screen view. The arrow keys move between items and the number keys pick a verdict and go on to the next item still to judge. A kind can judge each published change once: its files, such as a whole screen and its close-ups, are views of one item that the arrows step through. The extension turns the verdicts into the step's outcome. See [review kinds](docs/design/extensions.md#review-kinds-reviewsv1).
 
 The viewer accepts answers only from the page it served, so another web page cannot answer for you. It hands the answer to the CLI in the checkout that owns the run. overmAInd does not identify people: an answer given in the viewer counts as the person at that viewer.
 
