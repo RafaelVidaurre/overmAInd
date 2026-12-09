@@ -5,10 +5,10 @@ import {
   type ServerResponse,
 } from "node:http";
 import { isIP } from "node:net";
-import { basename } from "node:path";
 import { Problem } from "../model.js";
 import { WorkflowCatalog } from "./catalog.js";
 import { ProjectRuns } from "./reader.js";
+import { projectInfo } from "./project-info.js";
 
 const ASSETS = new URL("../../assets/viewer/", import.meta.url);
 const TYPES: Record<string, string> = {
@@ -195,7 +195,7 @@ export function startViewer(options: ViewerOptions) {
         return send(res, 200, body, TYPES[name]);
       }
       if (path === "/api/project")
-        return json(res, 200, { name: basename(options.project) });
+        return json(res, 200, projectInfo(options.project));
       if (path === "/api/workflows" || path.startsWith("/api/workflows/"))
         return workflows(res, path);
       if (path === "/api/steps") return json(res, 200, catalog.listSteps());

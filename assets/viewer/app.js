@@ -39,7 +39,8 @@ const state = {
   focus: null,
   tab: "map",
   selected: null,
-  showSuperseded: false,
+  // Replaced visits are history too: a live edit should not erase earlier rounds.
+  showSuperseded: true,
   historyAll: false,
   counts: new Map(),
 };
@@ -625,7 +626,6 @@ function mountInner(kind) {
   mounted = {
     kind,
     head: h("header", { class: "page-head" }),
-    now: kind === "run" ? h("section", { class: "now", "aria-label": "Now" }) : null,
     canvas,
     board,
     locate,
@@ -639,7 +639,6 @@ function mountInner(kind) {
       "div",
       { class: "page " + kind + "-page" },
       mounted.head,
-      ...(mounted.now ? [mounted.now] : []),
       ...(tabs ? [tabs] : []),
       h("div", { class: "workspace" }, board, ...(mounted.history ? [mounted.history] : []), side),
     ),
@@ -1600,7 +1599,7 @@ function renderRunHead(run, wf) {
         !caller && runWorkflowNote(run) ? h("a", { class: "run-wf head-wf", href: workflowHref(run.workflow), title: "Open the definition of " + runWorkflowNote(run) }, workflowIcon(wf, "xs"), h("span", { text: runWorkflowNote(run) })) : null,
       ),
       checkoutTag(state.session?.checkout),
-      // Open work is described by the Now card; the header names only ends and problems.
+      // Open work is described by the line beside the name; the chip names only ends and problems.
       status === "active" || status === "waiting" ? null : chip(status),
       // The result link and the run's icons wrap together, never apart.
       h(
@@ -1625,26 +1624,69 @@ function renderRunHead(run, wf) {
 
 /** The focal card of a run page: where the work is and what it needs. */
 function renderNow() {
-  if (!mounted?.now) return;
+  if (mounted?.kind !== "run") return;
   const sess = state.session;
   const run = runById(sess.focus);
   const status = statusOf(run);
   const items = frontier(sess, run);
-  const el = mounted.now;
   const slot = mounted.head.querySelector(".head-result-slot");
-  // Nothing open: the Now band gives its space to the diagram, and the result
-  // becomes one link beside the run's status in the header.
-  if (!items.length) {
-    el.hidden = true;
-    el.replaceChildren();
-    slot?.replaceChildren(...[headResult(sess, run, status)].filter(Boolean));
-    return;
-  }
-  slot?.replaceChildren();
-  el.hidden = false;
-  const [first, ...rest] = items;
-  el.className = "now w-" + first.status;
-  el.replaceChildren(...[nowCard(first, run, true), rest.length ? disclose("now-more:" + run.id, "Also open · " + rest.length, h("div", { class: "now-rest" }, rest.map((f) => nowCard(f, run, false))), { cls: "now-more" }) : null].filter(Boolean));
+  // Open work is one line in the header; a run with nothing open links its
+  // result there instead. The diagram marks the step, so no band repeats it.
+  slot?.replaceChildren(...[items.length ? nowLine(items, run) : headResult(sess, run, status)].filter(Boolean));
+}
+
+/** Another open step, as a row in the "+N" list. */
+function nowRow(f, run) {
+  const w = f.work;
+  const href = visitHref(f.run.id, f.visit.n);
+  const title = f.run.id === run.id ? f.visit.title : runName(f.run) + " · " + f.visit.title;
+  const action = w.action ? visitView.actionButton(w.action) : null;
+  action?.classList.add("small");
+  const when = workTime(w);
+  return h(
+    "li",
+    { class: "now-row w-" + w.key },
+    h(
+      "div",
+      { class: "now-row-main" },
+      h("a", { class: "now-row-step", href, text: title }),
+      h("span", { class: "now-row-state" }, dot(w.key), h("span", { text: w.label }), when ? h("span", { class: "now-line-time" }, " · ", when) : null),
+      w.detail ? h("span", { class: "now-row-why", text: w.detail }) : null,
+    ),
+    action ?? h("a", { class: "btn small ghost", href, "aria-label": "Open " + title }, h("span", { text: "Open" }), icon("next")),
+  );
+}
+
+/**
+ * The run's open work as one line: its state, the step, how long, and the
+ * one action it asks for. Other open steps sit behind "+N".
+ */
+function nowLine(items, run) {
+  const [f, ...rest] = items;
+  const w = f.work;
+  const href = visitHref(f.run.id, f.visit.n);
+  const title = f.run.id === run.id ? f.visit.title : runName(f.run);
+  const action = w.action ? visitView.actionButton(w.action) : null;
+  action?.classList.add("small");
+  const when = workTime(w);
+  const more = rest.length
+    ? h(
+        "details",
+        { class: "now-others run-info", "data-run": run.id + ":now" },
+        h("summary", { title: plural(rest.length, "other open step"), "aria-label": plural(rest.length, "other open step") }, h("span", { text: "+" + rest.length })),
+        h("div", { class: "run-info-panel now-others-panel", role: "group", "aria-label": "Also open" }, h("ul", { class: "now-rows" }, rest.map((x) => nowRow(x, run)))),
+      )
+    : null;
+  return h(
+    "span",
+    { class: "now-line w-" + w.key, title: w.detail ?? "" },
+    h("span", { class: "now-line-state" }, dot(w.key), h("span", { text: w.label })),
+    h("a", { class: "now-line-step", href, text: title }),
+    when ? h("span", { class: "now-line-time" }, when) : null,
+    more,
+    action ?? h("a", { class: "btn small ghost now-line-open", href, "aria-label": "Open " + title }, h("span", { text: "Open" }), icon("next")),
+    w.key === "processing" ? activityBar() : null,
+  );
 }
 
 /**
@@ -1706,45 +1748,38 @@ document.addEventListener("click", (e) => {
   for (const d of document.querySelectorAll("details.run-info[open]")) if (!d.contains(e.target)) d.open = false;
 });
 
-function nowCard(f, focus, big) {
-  const sess = state.session;
-  // A called run is named by its caller; its own step names are often generic.
-  const title = f.run.id === focus.id ? f.visit.title : runName(f.run);
-  const sub = f.run.id !== focus.id && f.visit.title !== title ? f.visit.title : null;
-  const href = visitHref(f.run.id, f.visit.n);
-  const thumb = f.visit.thumbnail?.url ? { url: f.visit.thumbnail.url, label: f.visit.thumbnail.label } : big ? latestThumb(sess, f.run) : null;
-  const w = f.work;
-  const action = w.action ? visitView.actionButton(w.action) : null;
-  const when = workTime(w);
-  return h(
-    "div",
-    { class: "now-card w-" + w.key + (big ? " big" : "") },
-    big && thumb ? h("a", { class: "now-thumb", href, tabindex: "-1", "aria-hidden": "true" }, thumbImg(thumb.url, thumb.label ?? "")) : null,
-    h(
-      "div",
-      { class: "now-body" },
-      h("p", { class: "now-state" }, dot(w.key), h("span", { text: w.label }), when ? h("span", { class: "now-time" }, " · ", when) : null),
-      h("h2", {}, h("a", { href, text: title }), sub ? h("span", { class: "now-sub", text: " · " + sub }) : null),
-      w.detail ? h("p", { class: "now-why", text: w.detail }) : null,
-    ),
-    h("div", { class: "now-act" }, action, h("a", { class: action ? "btn ghost" : "btn", href }, h("span", { text: action ? "Details" : "Open" }), icon("next"))),
-    w.key === "processing" ? activityBar() : null,
-  );
-}
-
 // "for 3m" reads better than "for 3m ago".
 function forTime(iso) {
   return h("time", { datetime: iso, title: new Date(iso).toLocaleString(), text: span(iso) });
 }
 
-function historyRows(run, wf, limit) {
+function historyRows(run, wf, limit, depth = 0) {
   const visits = [...run.visits].reverse().filter((v) => state.showSuperseded || !v.superseded);
   const shown = limit ? visits.slice(0, limit) : visits;
+  // A call's own steps show under it, so rounds inside a called workflow,
+  // such as a person sending a painting back, are part of this story.
+  const inner = (kid) => {
+    const kidVisits = kid.visits.filter((x) => state.showSuperseded || !x.superseded).length;
+    if (!kidVisits) return null;
+    const cap = depth ? 4 : 6;
+    return [
+      historyRows(kid, state.session.workflows[kid.workflow], cap, depth + 1),
+      kidVisits > cap ? h("a", { class: "tl-sub-more", href: "#/run/" + kid.id, text: "All " + kidVisits + " steps in " + (state.session.workflows[kid.workflow]?.title ?? fileTitle(kid.workflow)) }) : null,
+    ];
+  };
   const open = openVisit(run);
+  // A live edit to the workflow sets earlier visits aside. Mark where that
+  // happened once, between rounds, instead of tagging every replaced row.
+  const brokeAfter = (v) => {
+    const i = run.visits.indexOf(v);
+    const later = run.visits[i + 1];
+    return v.superseded && later && (!later.superseded || !v.ended);
+  };
+  const edited = h("li", { class: "tl-break", "aria-label": "The workflow was edited here; the steps below it no longer count" }, h("span", { text: "Workflow edited · earlier steps set aside" }));
   return h(
     "ol",
-    { class: "timeline" },
-    shown.map((v) => {
+    { class: "timeline" + (depth ? " sub" : "") },
+    shown.flatMap((v, i) => [i > 0 && brokeAfter(v) ? edited.cloneNode(true) : null, (() => {
       const current = v === open;
       const attempt = visitView.attemptNumber(run, v);
       const kids = v.children.map(runById).filter(Boolean);
@@ -1764,21 +1799,24 @@ function historyRows(run, wf, limit) {
             { class: "tl-top" },
             h("a", { class: "tl-link", href: visitHref(run.id, v.n), "aria-label": v.title + (attempt > 1 ? ", attempt " + attempt : "") + (outcome ? ", " + outcome : "") + (w ? ", " + w.label : "") }, h("b", { text: v.title })),
             attempt > 1 ? h("span", { class: "tl-att", text: "×" + attempt }) : null,
-            v.superseded ? h("span", { class: "tl-att", text: "replaced" }) : null,
+
             h("span", { class: "grow" }),
             v.attachmentCount ? h("span", { class: "tl-clip", title: plural(v.attachmentCount, "attachment") }, icon("clip"), String(v.attachmentCount)) : null,
             time(v.started),
           ),
-          v.ended
+          v.superseded && !v.ended
+            ? h("div", { class: "tl-route" }, h("span", { text: "Set aside by a workflow edit" }))
+            : v.ended
             ? h("div", { class: "tl-route" }, outcome ? h("span", { class: "tl-out", text: outcome }) : null, h("span", { class: "arrow", text: "→ " + stepTitle(wf, v.next) }))
             : w
               ? h("div", { class: "tl-route is-live" }, h("b", { class: "w-label", text: w.label }), w.detail && !w.many && w.key !== "blocked" ? " · " + w.detail : "")
               : null,
           // A lone child is the visit itself; only branches and items need names.
           kids.length > 1 ? h("div", { class: "tl-kids" }, kids.map((k) => kidChip(k, v))) : null,
+          kids.length === 1 && depth < 2 ? h("div", { class: "tl-sub" }, inner(kids[0])) : null,
         ),
       );
-    }),
+    })()]).filter(Boolean),
   );
 }
 
@@ -2789,13 +2827,29 @@ setInterval(() => {
   for (const t of document.querySelectorAll("time[datetime]")) if (t.dataset.ago !== undefined) t.textContent = t.dataset.ago + ago(t.getAttribute("datetime"));
 }, 10000);
 
-getJSON("/api/project")
-  .then((r) => {
-    if (r.value?.name) {
-      $("#project").textContent = r.value.name;
-      if (mounted?.kind === "home") renderHome();
-    }
-  })
-  .catch(() => {});
+// The project's name, and the branch at the right, read again on return to
+// the tab because someone may have switched branches meanwhile.
+function loadProject() {
+  return getJSON("/api/project")
+    .then((r) => {
+      const p = r.value;
+      if (!p?.name) return;
+      const el = $("#project");
+      const renamed = el.textContent !== p.name;
+      el.textContent = p.name;
+      el.title = p.folder && p.folder !== p.name ? "Folder: " + p.folder : "";
+      const b = $("#branch");
+      const label = p.branch ?? (p.detached ? p.detached : "");
+      b.hidden = !label;
+      b.querySelector(".branch-name").textContent = label;
+      b.classList.toggle("detached", !p.branch && !!p.detached);
+      b.title = p.branch ? "Branch " + p.branch : p.detached ? "No branch: detached at " + p.detached : "";
+      b.setAttribute("aria-label", b.title);
+      if (renamed && mounted?.kind === "home") renderHome();
+    })
+    .catch(() => {});
+}
+loadProject();
+window.addEventListener("focus", loadProject);
 navigate();
 connect();

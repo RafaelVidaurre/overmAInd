@@ -373,7 +373,34 @@ test("viewer serves packaged assets read-only and never creates project state", 
     (await getJSON(base, "/api/runs/00000000-0000-4000-8000-000000000000")).status,
     404,
   );
-  assert.deepEqual((await getJSON(base, "/api/project")).body, { name: "project" });
+  assert.deepEqual((await getJSON(base, "/api/project")).body, { name: "Project", folder: "project", branch: null, detached: null });
+});
+
+test("the header names the project after its repository and shows the checked-out branch", async (t) => {
+  const { projectInfo, humanName } = await import(new URL("../dist/viewer/project-info.js", import.meta.url));
+  assert.equal(humanName("auto-warriors"), "Auto warriors");
+  assert.equal(humanName("Corebane.git"), "Corebane");
+  assert.equal(humanName("overmAInd"), "overmAInd");
+
+  const root = await mkdtemp(join(tmpdir(), "overmaind-name-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const main = join(root, "auto-warriors");
+  await mkdir(main);
+  const git = (cwd, ...args) => exec("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd });
+  await git(main, "init", "-q", "-b", "main");
+  await git(main, "commit", "-q", "--allow-empty", "-m", "first");
+  // A worktree's folder is often named after its branch; the project is not.
+  const wt = join(root, "battlefield-workflow");
+  await git(main, "worktree", "add", "-q", "-b", "feature/battlefield", wt);
+  assert.deepEqual(projectInfo(wt), { name: "Auto warriors", folder: "battlefield-workflow", branch: "feature/battlefield", detached: null });
+
+  await git(main, "remote", "add", "origin", "git@github.com:Example/Corebane.git");
+  assert.equal(projectInfo(wt).name, "Corebane");
+
+  await git(wt, "checkout", "-q", "--detach");
+  const info = projectInfo(wt);
+  assert.equal(info.branch, null);
+  assert.match(info.detached, /^[0-9a-f]{7,}$/);
 });
 
 test("viewer follows a live run with routes, loops and parallel children without exposing claims", async (t) => {
