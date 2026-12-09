@@ -166,7 +166,8 @@ function identifier(value: unknown) {
 /** A way of reviewing published items that an extension adds. */
 export interface ReviewKind {
   label: string;
-  verdicts: { name: string; label: string }[];
+  /** From the most to the least favourable; a note says what choosing one does. */
+  verdicts: { name: string; label: string; note?: string }[];
   /** Run in the project with the person's judgements; reports the step's outcome. */
   decide: string[];
 }
@@ -188,7 +189,8 @@ export function reviewKind(name: string, def: unknown, root: string, manifest: s
   );
   const list = verdicts.map((v) => {
     requireThat(fields(v) && identifier(v.name), "Each verdict of " + name + " needs a name.");
-    return { name: v.name as string, label: shortText(v.label ?? v.name, "verdict label", 40) };
+    const label = shortText(v.label ?? v.name, "verdict label", 40);
+    return v.note === undefined ? { name: v.name as string, label } : { name: v.name as string, label, note: shortText(v.note, "verdict note", 160) };
   });
   requireThat(new Set(list.map((v) => v.name)).size === list.length, "Verdicts of " + name + " repeat a name.");
   const decide = def.decide;

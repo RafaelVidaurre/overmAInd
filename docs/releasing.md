@@ -9,6 +9,10 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.18.0
+
+Install the matching CLI and skills, then restart the viewer. Storage, claims and runs are unchanged. A review kind's verdict may carry a `note` saying what choosing it does. 0.17.1 and earlier ignore it, so a manifest with notes works on both. The viewer redraws reviews: one item large, a strip of every item, a side-by-side grid and a full-screen view, with arrow and number keys. Escape now closes an open picture or leaves a text field instead of leaving the page.
+
 ## Upgrading to 0.17.1
 
 Install the matching CLI and skills. Storage, claims and runs are unchanged. A review kind's decide command also receives `answeredIn` (`viewer` or `relay`) and `relay`, where a relayed answer was given. Commands that ignore unknown fields are unaffected.

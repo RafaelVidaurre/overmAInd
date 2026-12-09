@@ -237,7 +237,7 @@ Files in the question are shown with it: `![Noise map](noise-map.png)` publishes
 overmaind answer RUN VISIT --outcome revise --words "Drop the props stage" --relay "chat with the producer"
 ```
 
-An extension can add a richer kind of review, such as judging each published image on its own as approved, needing changes or rejected. The step publishes the items and waits with `--review KIND`, for example `--review jam/catalog`; the viewer draws each item with its verdicts and a comment box, and the extension turns the verdicts into the step's outcome. See [review kinds](docs/design/extensions.md#review-kinds-reviewsv1).
+An extension can add a richer kind of review, such as judging each published image on its own as approved, needing changes or rejected. The step publishes the items and waits with `--review KIND`, for example `--review jam/catalog`; the viewer shows one item large at a time with its verdicts and a comment box, a strip of every item with its verdict, a side-by-side view to compare them and a full-screen view. The arrow keys move between items and the number keys pick a verdict and go on to the next item still to judge. The extension turns the verdicts into the step's outcome. See [review kinds](docs/design/extensions.md#review-kinds-reviewsv1).
 
 The viewer accepts answers only from the page it served, so another web page cannot answer for you. It hands the answer to the CLI in the checkout that owns the run. overmAInd does not identify people: an answer given in the viewer counts as the person at that viewer.
 

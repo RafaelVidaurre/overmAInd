@@ -555,10 +555,16 @@ function figureButton(n) {
 function lightbox(src, alt) {
   const close = () => {
     box.remove();
-    document.removeEventListener("keydown", onKey);
+    document.removeEventListener("keydown", onKey, true);
     opener?.focus({ preventScroll: true });
   };
-  const onKey = (e) => e.key === "Escape" && close();
+  // Escape closes the picture only; the page behind keeps its place.
+  const onKey = (e) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+  };
   const opener = document.activeElement;
   const shut = h("button", { type: "button", class: "lightbox-close", "aria-label": "Close", onclick: close }, icon("close"));
   const box = h(
@@ -567,7 +573,7 @@ function lightbox(src, alt) {
     h("figure", {}, h("img", { src, alt }), alt ? h("figcaption", { text: alt }) : null),
     shut,
   );
-  document.addEventListener("keydown", onKey);
+  document.addEventListener("keydown", onKey, true);
   document.body.append(box);
   shut.focus();
 }
@@ -2938,6 +2944,10 @@ $("#back").addEventListener("click", goBack);
 window.addEventListener("hashchange", navigate);
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.defaultPrevented) return;
+  // Escape in a field or an open overlay belongs to them, never to leaving the page.
+  const t = e.target;
+  if (t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return t.blur();
+  if (document.querySelector(".lightbox, [aria-modal='true']")) return;
   if (sheet.classList.contains("open") || state.selected || mounted?.overview) return clearSelection();
   if (parseRoute().kind === "visit") goBack();
 });

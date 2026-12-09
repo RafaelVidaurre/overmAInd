@@ -618,7 +618,7 @@ console.log(JSON.stringify({ outcome: ok ? "accepted" : "revise", result: { sent
     version: 1, id: "studio", capabilities: {
       "visit-results/v1": { types: { sheet: { label: "Sheet", presentations: ["image", "file"] } } },
       "reviews/v1": { kinds: { sheet: { label: "Sheet review", decide: [process.execPath, "./decide.mjs"], verdicts: [
-        { name: "approved", label: "Approve" }, { name: "changes", label: "Needs changes" }, { name: "rejected", label: "Reject" },
+        { name: "approved", label: "Approve" }, { name: "changes", label: "Needs changes", note: "Send it back with what to fix." }, { name: "rejected", label: "Reject" },
       ] } } },
     },
   }));
@@ -635,6 +635,8 @@ console.log(JSON.stringify({ outcome: ok ? "accepted" : "revise", result: { sent
   const base = await viewer();
   const { review, asked } = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0].decision;
   assert.equal(review.label, "Sheet review");
+  // A verdict may say what choosing it does; the viewer shows that beside it.
+  assert.deepEqual(review.verdicts, [{ name: "approved", label: "Approve" }, { name: "changes", label: "Needs changes", note: "Send it back with what to fix." }, { name: "rejected", label: "Reject" }]);
   assert.deepEqual(review.items.map((i) => i.label), ["Front", "Side"]);
   assert.deepEqual(review.items.map((i) => i.id), asking.review.items.map((i) => i.id));
   assert.ok(review.items.every((i) => i.preview && i.preview === i.url));
@@ -667,6 +669,11 @@ console.log(JSON.stringify({ outcome: ok ? "accepted" : "revise", result: { sent
   assert.deepEqual(listed.reviews, [{ id: "studio/sheet", label: "Sheet review", verdicts: ["Approve", "Needs changes", "Reject"] }]);
 
   const tool = JSON.parse(await readFile(join(project, "tools/studio/tool.json"), "utf8"));
+  tool.capabilities["reviews/v1"].kinds.sheet.verdicts[0].note = "x".repeat(161);
+  await writeFile(join(project, "tools/studio/tool.json"), JSON.stringify(tool));
+  const long = (await getJSON(base, "/api/extensions")).body.extensions[0].problems;
+  assert.ok(long.some((p) => /verdict note/.test(p)), long.join("; "));
+  delete tool.capabilities["reviews/v1"].kinds.sheet.verdicts[0].note;
   tool.capabilities["reviews/v1"].kinds.sheet.decide = [process.execPath, "../../../decide.mjs"];
   await writeFile(join(project, "tools/studio/tool.json"), JSON.stringify(tool));
   const escaped = (await getJSON(base, "/api/extensions")).body.extensions[0].problems;

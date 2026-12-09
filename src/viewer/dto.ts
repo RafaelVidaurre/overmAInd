@@ -114,7 +114,7 @@ export interface VisitDTO {
       kind: string;
       label: string;
       unavailable?: true;
-      verdicts: { name: string; label: string }[];
+      verdicts: { name: string; label: string; note?: string }[];
       items: { id: string; label: string; title: string; mediaType: string; url: string; preview?: string }[];
     };
   };

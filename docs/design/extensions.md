@@ -106,7 +106,7 @@ A review kind lets a person judge each published item on a step, and lets the ex
           "label": "Catalog review",
           "verdicts": [
             { "name": "approved", "label": "Approve" },
-            { "name": "changes", "label": "Needs changes" },
+            { "name": "changes", "label": "Needs changes", "note": "Sends it back with what to fix." },
             { "name": "rejected", "label": "Reject" }
           ],
           "decide": ["node", "./jam.mjs", "decide"]
@@ -117,7 +117,7 @@ A review kind lets a person judge each published item on a step, and lets the ex
 }
 ```
 
-The kind's ID is `jam/catalog`. It has two to six verdicts. A `decide` argument that starts with `./` or `../` names a file relative to the manifest, so a tool can ship its manifest and script together wherever the project keeps the tool; it must stay inside the project. Other arguments pass through unchanged. The producer publishes the items on the visit, then waits for the review:
+The kind's ID is `jam/catalog`. It has two to six verdicts, listed from the most to the least favourable: the viewer marks the first as a yes, the last as a no and any between as a maybe. A verdict's optional `note`, up to 160 characters, says what choosing it does, and the viewer shows it beside the verdict. Give every verdict that settles more than its label says a note, and give a person who accepts with reservations a verdict of their own: overall words are passed on, but nothing reads them for the outcome. A `decide` argument that starts with `./` or `../` names a file relative to the manifest, so a tool can ship its manifest and script together wherever the project keeps the tool; it must stay inside the project. Other arguments pass through unchanged. The producer publishes the items on the visit, then waits for the review:
 
 ```sh
 overmaind wait RUN VISIT --claim KEY --reason "Review the concept" --question @brief.md \

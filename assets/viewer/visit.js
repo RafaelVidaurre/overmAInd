@@ -919,9 +919,47 @@ export function createVisits(ctx) {
     }
   }
 
+  /** Pictures a review draws, kept across redraws so moving between items never reloads one. */
+  const reviewImgs = new Map();
+  function reviewImg(place, url, alt) {
+    const key = place + "|" + url;
+    const el = reviewImgs.get(key) ?? h("img", { src: url, alt, decoding: "async", draggable: "false" });
+    el.alt = alt;
+    touch(reviewImgs, key, el);
+    trim(reviewImgs, 96);
+    return el;
+  }
+
+  /**
+   * Verdicts are listed from the most to the least favourable, so the first
+   * reads as a yes, the last as a no, and any between as a maybe.
+   */
+  const toneOf = (verdicts, name) => {
+    const i = verdicts.findIndex((v) => v.name === name);
+    return i < 0 ? "" : i === 0 ? "yes" : i === verdicts.length - 1 ? "no" : "mid";
+  };
+
+  /** The review a page shows, so keys and the full-screen view reach the form drawn last. */
+  let liveReview = null;
+  document.addEventListener("keydown", (e) => {
+    const r = liveReview;
+    if (!r || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!r.form.isConnected && !r.full) return (liveReview = null);
+    const t = e.target;
+    if (t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) {
+      if (e.key === "Escape" && t.classList.contains("rv-comment")) t.blur();
+      return;
+    }
+    // Another dialog (the figure lightbox) owns the keys while it is open.
+    if (!r.full && document.querySelector(".lightbox")) return;
+    if (r.key(e)) e.preventDefault();
+  });
+
   /**
    * An extension's review: the person judges each published item, and the
-   * extension turns those verdicts into the step's outcome.
+   * extension turns those verdicts into the step's outcome. One item fills
+   * the stage at a time, the strip below shows every item and its verdict,
+   * and the arrow and number keys move and judge without the mouse.
    */
   function reviewForm(run, visit) {
     const d = visit.decision;
@@ -929,82 +967,340 @@ export function createVisits(ctx) {
     if (r.unavailable)
       return h("p", { class: "dec-error" }, "This step asks for a ", h("b", { text: r.kind }), " review, but no enabled extension offers it here. Enable the extension, or tell ", visit.owner ? h("b", { text: visit.owner }) : "the agent working on this run", " what you decide.");
     const key = run.id + "/" + visit.n + "@" + d.asked;
-    const draft = drafts.get(key) ?? { verdicts: {}, comments: {}, words: "", state: "idle", error: null };
+    const draft = drafts.get(key) ?? { verdicts: {}, comments: {}, words: "", state: "idle", error: null, at: 0, mode: localStorage.getItem("overmaind.review.mode") === "grid" ? "grid" : "one", focus: null };
     drafts.set(key, draft);
-    const groups = [];
-    const rows = r.items.map((item) => {
-      const group = h(
+    const items = r.items;
+    const n = items.length;
+    draft.at = Math.min(Math.max(0, draft.at), n - 1);
+    const kindOf = (item) => (/^image\//.test(item.mediaType) ? "image" : /^audio\//.test(item.mediaType) ? "audio" : /^model\//.test(item.mediaType) ? "model" : "file");
+    const tone = (name) => toneOf(r.verdicts, name);
+    const verdictLabel = (name) => r.verdicts.find((v) => v.name === name)?.label ?? "";
+    const sending = () => draft.state === "sending";
+    // Items labelled by their place ("1", "2") read as "Item 1" and drop the repeated number.
+    const numbered = items.every((it, i) => it.label === String(i + 1));
+    const nameOf = (i) => (numbered ? "Item " + items[i].label : items[i].label);
+    const keysHint = r.verdicts.length > 1 ? "1–" + r.verdicts.length : "1";
+
+    /** What an item looks like in a small space: its picture, or a sign for its kind. */
+    const thumbOf = (item, place) => {
+      const k = kindOf(item);
+      const src = item.preview ?? (k === "image" ? item.url : null);
+      return src ? reviewImg(place, src, item.label) : h("span", { class: "rv-glyph" }, icon(k === "audio" ? "sound" : k === "model" ? "cube" : "doc"), place === "strip" ? h("small", { text: item.label }) : null);
+    };
+
+    /** The item drawn large: a picture to zoom, a model to turn, a sound to play. */
+    const stageOf = (item, i) => {
+      const k = kindOf(item);
+      if (k === "image")
+        return h("button", { type: "button", class: "rv-zoom", title: "Full screen (F)", "aria-label": "Show " + item.label + " full screen", onclick: () => openFull(i) }, reviewImg("stage", item.url, item.label));
+      if (k === "model") {
+        const art = { url: item.url, label: item.label, name: item.label, slot: item.id, mediaType: item.mediaType, state: "available" };
+        const preview = item.preview ? { url: item.preview, label: item.label, name: item.label, mediaType: "image/png", state: "available" } : null;
+        return h("div", { class: "rv-model" }, modelMedia({ main: art, preview, title: item.label }, "review"));
+      }
+      if (k === "audio") return h("div", { class: "rv-audio" }, item.preview ? reviewImg("stage", item.preview, item.label) : h("span", { class: "rv-glyph big" }, icon("sound")), playerFor(item, item.label, "review"));
+      return h("a", { class: "rv-file", href: item.url, target: "_blank", rel: "noopener" }, icon("doc"), h("b", { text: "Open " + item.label }), h("span", { class: "hint", text: item.mediaType }));
+    };
+
+    const judge = (i, name, advance) => {
+      if (sending()) return;
+      const id = items[i].id;
+      draft.verdicts[id] = draft.verdicts[id] === name && !advance ? undefined : name;
+      draft.error = null;
+      // Judging by key moves on to the next item still waiting for a verdict.
+      if (advance && draft.verdicts[id]) {
+        const next = [...items.keys()].map((j) => (i + 1 + j) % n).find((j) => !draft.verdicts[items[j].id]);
+        if (next !== undefined) draft.at = next;
+      }
+      paint();
+    };
+    const go = (i) => {
+      draft.at = (i + n) % n;
+      paint();
+    };
+
+    const verdictButtons = (i, cls) =>
+      h(
         "div",
-        { class: "dec-choices compact", role: "radiogroup", "aria-label": "Verdict on " + item.label },
-        r.verdicts.map((v) => {
-          const b = h("button", { type: "button", class: "dec-choice v-" + v.name, role: "radio", "aria-checked": "false" }, h("b", { text: v.label }));
+        { class: "rv-verdicts " + cls, role: "radiogroup", "aria-label": "Verdict on " + items[i].label },
+        r.verdicts.map((v, j) => {
+          // A kind may say what each verdict does; the big buttons show it, the small ones on hover.
+          const b = h(
+            "button",
+            { type: "button", class: "rv-verdict tone-" + tone(v.name), role: "radio", "aria-checked": "false", title: v.note ?? undefined, "aria-description": v.note ?? undefined },
+            h("kbd", { text: String(j + 1) }),
+            h("span", { class: "rv-vl" }, h("span", { text: v.label }), v.note && cls === "big" ? h("small", { text: v.note }) : null),
+          );
           b.dataset.verdict = v.name;
-          b.addEventListener("click", () => {
-            draft.verdicts[item.id] = v.name;
-            draft.error = null;
-            sync();
-          });
+          b.dataset.item = String(i);
+          b.addEventListener("click", () => judge(Number(b.dataset.item), v.name, false));
           return b;
         }),
       );
-      group.dataset.item = item.id;
-      groups.push(group);
-      const comment = h("input", { type: "text", class: "dec-comment", maxlength: "2000", placeholder: "Comment on " + item.label + " (optional)", "aria-label": "Comment on " + item.label });
-      comment.value = draft.comments[item.id] ?? "";
-      comment.addEventListener("input", () => (draft.comments[item.id] = comment.value));
-      const look = /^audio\//.test(item.mediaType ?? "")
-        ? h("div", { class: "dec-item-look audio" }, playerFor(item, item.label, "review"))
-        : item.preview
-        ? h("button", { type: "button", class: "dec-item-look", "aria-label": "Enlarge " + item.label, onclick: () => ctx.lightbox(/^image\//.test(item.mediaType ?? "") ? item.url : item.preview, item.label) }, h("img", { src: item.preview, alt: item.label, loading: "lazy" }))
-        : h("a", { class: "dec-item-look file", href: item.url, target: "_blank", rel: "noopener", title: "Open " + item.label }, icon("external"));
-      return h("li", { class: "dec-item" + (/^audio\//.test(item.mediaType ?? "") ? " audio" : "") }, look, h("div", { class: "dec-item-body" }, h("b", { text: item.label }), item.title && item.title !== item.label ? h("span", { class: "hint", text: item.title }) : null, group, comment));
+
+    // ---- one by one: stage, panel, strip ----
+    const stage = h("div", { class: "rv-stage" });
+    const prev = h("button", { type: "button", class: "rv-step prev", "aria-label": "Previous item (←)", title: "Previous (←)", onclick: () => go(draft.at - 1) }, icon("back"));
+    const next = h("button", { type: "button", class: "rv-step next", "aria-label": "Next item (→)", title: "Next (→)", onclick: () => go(draft.at + 1) }, icon("next"));
+    const full = h("button", { type: "button", class: "rv-full-btn", "aria-label": "Full screen (F)", title: "Full screen (F)", onclick: () => openFull(draft.at) }, icon("expand"));
+    const counter = h("span", { class: "rv-counter" });
+    const name = h("h4", { class: "rv-name" });
+    const sub = h("span", { class: "hint rv-sub" });
+    const panelVerdicts = verdictButtons(0, "big");
+    const comment = h("textarea", { class: "rv-comment", id: "rv-comment-" + visit.n, rows: "3", maxlength: "2000" });
+    comment.addEventListener("input", () => {
+      draft.comments[items[draft.at].id] = comment.value;
+      draft.focus = [comment.selectionStart, comment.selectionEnd];
+      paintMarks();
     });
+    comment.addEventListener("blur", () => setTimeout(() => {
+      if (document.activeElement !== comment && comment.isConnected) draft.focus = null;
+    }));
+    const strip = h(
+      "ol",
+      { class: "rv-strip", "aria-label": "Items" },
+      items.map((item, i) =>
+        h(
+          "li",
+          {},
+          h("button", { type: "button", class: "rv-thumb k-" + kindOf(item), "aria-label": item.label, title: item.label, onclick: () => go(i) }, thumbOf(item, "strip"), h("span", { class: "rv-num", text: String(i + 1) }), h("span", { class: "rv-mark" })),
+        ),
+      ),
+    );
+    const one = h(
+      "div",
+      { class: "rv-one" },
+      h("div", { class: "rv-view" }, stage, n > 1 ? prev : null, n > 1 ? next : null, full),
+      h(
+        "div",
+        { class: "rv-panel" },
+        h("div", { class: "rv-panel-head" }, counter, name, sub),
+        h("span", { class: "rv-label" }, "Verdict", h("span", { class: "hint", text: "keys " + keysHint })),
+        panelVerdicts,
+        h("label", { class: "rv-label", for: comment.id }, "Comment", h("span", { class: "hint", text: "optional" })),
+        comment,
+        n > 1 ? h("p", { class: "hint rv-keys" }, h("kbd", { text: "←" }), " ", h("kbd", { text: "→" }), " move · ", h("kbd", { text: keysHint }), " judge and go on", items.some((it) => kindOf(it) === "image") ? [" · ", h("kbd", { text: "F" }), " full screen"] : null) : null,
+      ),
+      n > 1 ? strip : null,
+    );
+
+    // ---- side by side: every item at once, to compare ----
+    const cells = items.map((item, i) =>
+      h(
+        "li",
+        { class: "rv-cell k-" + kindOf(item) },
+        kindOf(item) === "audio"
+          ? h("div", { class: "rv-cell-look audio" }, playerFor(item, item.label, "grid"))
+          : h("button", { type: "button", class: "rv-cell-look", "aria-label": kindOf(item) === "image" ? "Show " + item.label + " full screen" : "Open " + item.label + " one by one", onclick: () => (kindOf(item) === "image" ? openFull(i) : (setMode("one"), go(i))) }, thumbOf(item, "grid")),
+        h("div", { class: "rv-cell-head" }, numbered ? null : h("span", { class: "rv-num", text: String(i + 1) }), h("b", { text: nameOf(i) }), h("button", { type: "button", class: "linkish rv-cell-open", onclick: () => (setMode("one"), go(i)) }, "Comment")),
+        verdictButtons(i, "small"),
+        h("p", { class: "hint rv-cell-note" }),
+      ),
+    );
+    const grid = h("ol", { class: "rv-grid" + (n === 2 ? " two" : "") }, cells);
+
+    const modeBtn = (m, label) => {
+      const b = h("button", { type: "button", role: "radio", "aria-checked": "false" }, label);
+      b.dataset.mode = m;
+      b.addEventListener("click", () => setMode(m));
+      return b;
+    };
+    const modes = h("div", { class: "rv-modes", role: "radiogroup", "aria-label": "Layout" }, modeBtn("one", "One by one"), modeBtn("grid", "Side by side"));
+    const setMode = (m) => {
+      draft.mode = m;
+      localStorage.setItem("overmaind.review.mode", m);
+      paint();
+    };
+    const progress = h("span", { class: "rv-progress" });
+
+    // ---- the rest: mark what is left, overall note, send ----
+    const rest = h("div", { class: "rv-rest" });
     const words = h("textarea", { class: "dec-words", id: "dec-words-" + visit.n, rows: "2", maxlength: "4000", placeholder: "Anything the next step should know" });
     words.value = draft.words;
     words.addEventListener("input", () => (draft.words = words.value));
     const send = h("button", { type: "submit", class: "btn primary dc-send" }, h("span"));
     const error = h("p", { class: "dec-error", role: "alert" });
-    const sync = () => {
-      const sending = draft.state === "sending";
-      for (const g of groups)
-        for (const b of g.children) {
-          const on = draft.verdicts[g.dataset.item] === b.dataset.verdict;
-          b.classList.toggle("on", on);
-          b.setAttribute("aria-checked", String(on));
-          b.disabled = sending;
-        }
-      const judged = r.items.filter((i) => draft.verdicts[i.id]).length;
-      send.disabled = sending || judged < r.items.length;
-      send.firstChild.textContent = sending ? "Sending…" : judged < r.items.length ? "Judge every item · " + judged + " of " + r.items.length : "Send review";
-      error.textContent = draft.error ?? "";
-      error.hidden = !draft.error;
-    };
     const form = h(
       "form",
       { class: "decision review", "aria-label": r.label },
-      h("h3", { class: "dc-section" }, r.label, h("span", { class: "hint", text: " · " + (r.items.length === 1 ? "1 item" : r.items.length + " items") })),
-      h("ul", { class: "dec-items" }, rows),
+      h("div", { class: "rv-bar" }, h("h3", { class: "dc-section" }, r.label, h("span", { class: "hint", text: " · " + plural(n, "item") })), progress, n > 1 ? modes : null),
+      one,
+      grid,
+      rest,
       h("label", { class: "dc-label", for: words.id }, "Overall note ", h("span", { class: "hint", text: "optional · the next step receives it" })),
       words,
       error,
       h("div", { class: "dc-actions" }, send),
     );
+
+    /** Verdict marks on the strip, the grid and the count; cheap enough to run on every keystroke. */
+    function paintMarks() {
+      const judged = items.filter((i) => draft.verdicts[i.id]).length;
+      progress.textContent = judged + " of " + n + " judged";
+      progress.classList.toggle("done", judged === n);
+      strip.querySelectorAll(".rv-thumb").forEach((b, i) => {
+        const v = draft.verdicts[items[i].id];
+        b.className = "rv-thumb k-" + kindOf(items[i]) + (v ? " tone-" + tone(v) : "") + (i === draft.at ? " on" : "");
+        b.setAttribute("aria-current", i === draft.at ? "true" : "false");
+        b.setAttribute("aria-label", items[i].label + (v ? ", " + verdictLabel(v) : ", not judged yet"));
+        b.querySelector(".rv-mark").textContent = v ? verdictLabel(v) : "";
+      });
+      cells.forEach((c, i) => {
+        const v = draft.verdicts[items[i].id];
+        c.className = "rv-cell k-" + kindOf(items[i]) + (v ? " tone-" + tone(v) : "");
+        const note = draft.comments[items[i].id]?.trim();
+        const p = c.querySelector(".rv-cell-note");
+        p.textContent = note ? "“" + note + "”" : "";
+        p.hidden = !note;
+      });
+      for (const b of form.querySelectorAll(".rv-verdict")) {
+        const on = draft.verdicts[items[Number(b.dataset.item)].id] === b.dataset.verdict;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-checked", String(on));
+        b.disabled = sending();
+      }
+      const left = items.filter((i) => !draft.verdicts[i.id]);
+      rest.replaceChildren();
+      if (left.length && left.length < n && !sending())
+        rest.append(
+          h("span", { class: "hint", text: "Mark the " + (left.length === 1 ? "one" : left.length) + " left as" }),
+          r.verdicts.map((v) =>
+            h("button", { type: "button", class: "btn secondary rv-rest-btn tone-" + tone(v.name), onclick: () => {
+              for (const i of left) draft.verdicts[i.id] = v.name;
+              paint();
+            } }, v.label),
+          ),
+        );
+      rest.hidden = !rest.firstChild;
+      send.disabled = sending() || judged < n;
+      send.firstChild.textContent = sending() ? "Sending…" : judged < n ? "Judge every item · " + judged + " of " + n : "Send review";
+      error.textContent = draft.error ?? "";
+      error.hidden = !draft.error;
+      fullView?.paint();
+    }
+
+    function paint() {
+      const i = draft.at;
+      const item = items[i];
+      const grid_ = draft.mode === "grid" && n > 1;
+      one.hidden = grid_;
+      grid.hidden = !grid_;
+      for (const b of modes.children) b.setAttribute("aria-checked", String(b.dataset.mode === (grid_ ? "grid" : "one")));
+      if (!grid_) {
+        if (stage.dataset.at !== String(i) || !stage.firstChild) {
+          stage.dataset.at = String(i);
+          stage.replaceChildren(stageOf(item, i));
+        }
+        full.hidden = kindOf(item) !== "image";
+        counter.textContent = n > 1 ? i + 1 + " of " + n : "";
+        name.textContent = nameOf(i);
+        sub.textContent = item.title && item.title !== item.label ? item.title : "";
+        for (const b of panelVerdicts.children) b.dataset.item = String(i);
+        panelVerdicts.setAttribute("aria-label", "Verdict on " + item.label);
+        if (comment.dataset.item !== item.id) {
+          comment.dataset.item = item.id;
+          comment.value = draft.comments[item.id] ?? "";
+        }
+        comment.placeholder = "What about " + (numbered ? "item " + item.label : item.label) + "?";
+        comment.disabled = sending();
+        strip.querySelector(".rv-thumb.on")?.classList.remove("on");
+        const thumb = strip.children[i]?.firstChild;
+        if (thumb && strip.isConnected) {
+          const box = strip.getBoundingClientRect();
+          const at = thumb.getBoundingClientRect();
+          if (at.left < box.left || at.right > box.right) strip.scrollBy({ left: at.left - box.left - (box.width - at.width) / 2, behavior: "smooth" });
+        }
+      }
+      paintMarks();
+    }
+
+    // ---- full screen: the item as large as the window allows ----
+    let fullView = null;
+    function openFull(i) {
+      draft.at = i;
+      paint();
+      const opener = document.activeElement;
+      const img = h("div", { class: "rv-full-img" });
+      const cap = h("div", { class: "rv-full-cap" });
+      const verdicts = verdictButtons(i, "big");
+      const close = () => {
+        box.remove();
+        fullView = null;
+        controller.full = false;
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+      };
+      const shut = h("button", { type: "button", class: "lightbox-close", "aria-label": "Close (Esc)", onclick: close }, icon("close"));
+      const box = h(
+        "div",
+        { class: "lightbox rv-full", role: "dialog", "aria-modal": "true", "aria-label": r.label, onclick: (e) => e.target === box && close() },
+        h("div", { class: "rv-full-top" }, cap, shut),
+        h("div", { class: "rv-full-stage" }, n > 1 ? h("button", { type: "button", class: "rv-step prev", "aria-label": "Previous item (←)", onclick: () => go(draft.at - 1) }, icon("back")) : null, img, n > 1 ? h("button", { type: "button", class: "rv-step next", "aria-label": "Next item (→)", onclick: () => go(draft.at + 1) }, icon("next")) : null),
+        h("div", { class: "rv-full-foot" }, verdicts, h("span", { class: "hint", text: (n > 1 ? "← → move · " : "") + keysHint + " judge · Esc close" })),
+      );
+      fullView = {
+        close,
+        paint() {
+          const it = items[draft.at];
+          img.replaceChildren(kindOf(it) === "image" ? reviewImg("full", it.url, it.label) : thumbOf(it, "full"));
+          cap.replaceChildren(h("b", { text: nameOf(draft.at) }), h("span", { class: "hint", text: (n > 1 ? " · " + (draft.at + 1) + " of " + n : "") + " · " + progress.textContent }));
+          for (const b of verdicts.children) {
+            b.dataset.item = String(draft.at);
+            const on = draft.verdicts[it.id] === b.dataset.verdict;
+            b.classList.toggle("on", on);
+            b.setAttribute("aria-checked", String(on));
+          }
+        },
+      };
+      controller.full = true;
+      document.body.append(box);
+      fullView.paint();
+      shut.focus();
+    }
+
+    const controller = {
+      form,
+      full: false,
+      key(e) {
+        if (e.key === "Escape" && fullView) return fullView.close(), true;
+        if (!fullView && draft.mode === "grid" && n > 1 && !/^[1-9]$/.test(e.key)) return false;
+        // Keys act only while the review is on screen, so they never steal the page's own.
+        if (!fullView) {
+          const box = form.getBoundingClientRect();
+          if (box.bottom < 80 || box.top > innerHeight - 80) return false;
+        }
+        if (e.key === "ArrowLeft" && n > 1) return go(draft.at - 1), true;
+        if (e.key === "ArrowRight" && n > 1) return go(draft.at + 1), true;
+        if ((e.key === "f" || e.key === "F") && !fullView && kindOf(items[draft.at]) === "image") return openFull(draft.at), true;
+        const k = /^[1-9]$/.test(e.key) ? Number(e.key) - 1 : -1;
+        if (k >= 0 && k < r.verdicts.length && !(draft.mode === "grid" && !fullView && n > 1)) return judge(draft.at, r.verdicts[k].name, true), true;
+        return false;
+      },
+    };
+    liveReview = controller;
+
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (send.disabled) return;
       draft.state = "sending";
       draft.error = null;
-      sync();
-      const items = r.items.map((i) => ({ id: i.id, verdict: draft.verdicts[i.id], ...(draft.comments[i.id]?.trim() && { comment: draft.comments[i.id].trim() }) }));
-      const failed = await sendAnswer(run, visit, { review: { items }, words: draft.words.trim() || undefined });
+      paint();
+      const answer = items.map((i) => ({ id: i.id, verdict: draft.verdicts[i.id], ...(draft.comments[i.id]?.trim() && { comment: draft.comments[i.id].trim() }) }));
+      const failed = await sendAnswer(run, visit, { review: { items: answer }, words: draft.words.trim() || undefined });
       if (failed) {
         draft.state = "idle";
         draft.error = failed;
-        if (form.isConnected) sync();
+        if (form.isConnected) paint();
       } else drafts.delete(key);
       ctx.refresh();
     });
-    sync();
+    paint();
+    // A live refresh rebuilds this form; put the cursor back in the comment.
+    if (draft.focus && draft.mode !== "grid")
+      queueMicrotask(() => {
+        if (!comment.isConnected) return;
+        comment.focus({ preventScroll: true });
+        comment.setSelectionRange(...draft.focus);
+      });
     return form;
   }
 
@@ -1464,8 +1760,11 @@ export function createVisits(ctx) {
     const fk = active && (mounted.main.contains(active) || mounted.side.contains(active)) ? active.dataset?.fk : null;
     // A visit that published nothing reads like a timeline row: one column.
     const bare = !list.length && d.status === "ok" && !(v.children ?? []).length;
-    mounted.main.parentElement.classList.toggle("bare", bare);
-    if (narrow() || bare) {
+    // A review needs the width: its details go under it instead of beside it.
+    const reviewing = Boolean(v.waiting && v.decision?.review && !v.decision.review.unavailable);
+    mounted.main.parentElement.classList.toggle("bare", bare && !reviewing);
+    mounted.main.parentElement.classList.toggle("reviewing", reviewing);
+    if (narrow() || bare || reviewing) {
       mounted.main.replaceChildren(...main.flat(Infinity).filter(Boolean), h("div", { class: "side-stack" }, ...side.flat(Infinity).filter(Boolean)));
       mounted.side.replaceChildren();
     } else {
