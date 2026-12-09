@@ -814,6 +814,9 @@ function main() {
                   asked: asking.since,
                   outcomes: step.outcomes,
                   words: values.words?.trim() || null,
+                  // Where the person gave this answer, so the tool can record who decided.
+                  answeredIn: via,
+                  relay: via === "relay" ? values.relay ?? null : null,
                   items: listed.map((item, i) => ({ id: item.id, record: item.record, type: item.type, title: item.title, slot: item.slot, role: item.role, label: item.label, verdict: items[i].verdict, comment: items[i].comment ?? null })),
                 },
                 step.outcomes,

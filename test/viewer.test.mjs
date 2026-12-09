@@ -549,7 +549,9 @@ test("audio takes play in the viewer and can be judged in a review", async (t) =
   await writeFile(join(project, "exports/take.wav"), take);
   const sha256 = createHash("sha256").update(take).digest("hex");
   await writeFile(join(project, ".overmaind/extensions.json"), JSON.stringify({ version: 1, enabled: ["tool.json"], exportRoots: ["exports"] }));
-  await writeFile(join(project, "decide.mjs"), `console.log(JSON.stringify({ outcome: "accepted", result: {} }));`);
+  await writeFile(join(project, "decide.mjs"), `import { readFileSync, writeFileSync } from "node:fs";
+writeFileSync("decided.json", readFileSync(0, "utf8"));
+console.log(JSON.stringify({ outcome: "accepted", result: {} }));`);
   await writeFile(join(project, "tool.json"), JSON.stringify({
     version: 1, id: "studio", capabilities: {
       "visit-results/v1": { types: { sound: { label: "Sound", presentations: ["audio", "file"] }, blob: { label: "Blob", presentations: ["file"] } } },
@@ -584,6 +586,10 @@ test("audio takes play in the viewer and can be judged in a review", async (t) =
   await cli("wait", other.run, other.visit, "--claim=" + other.claim, "--reason", "Look", "--publication", plain, "--relation", "made");
   const [blob] = (await getJSON(base, "/api/runs/" + other.run + "/visits/1/attachments")).body.attachments;
   assert.equal(blob.artifacts[0].mediaType, "application/octet-stream");
+  // An agent passing on a review heard elsewhere: the tool learns where.
+  await cli("answer", work.run, work.visit, "--verdicts", JSON.stringify({ items: [{ id: asking.review.items[0].id, verdict: "keep" }] }), "--relay", "Notifai");
+  const told = JSON.parse(await readFile(join(project, "decided.json"), "utf8"));
+  assert.deepEqual([told.answeredIn, told.relay], ["relay", "Notifai"]);
 });
 
 test("an extension's review: the person judges each item and the extension picks the outcome", async (t) => {
@@ -650,6 +656,8 @@ console.log(JSON.stringify({ outcome: ok ? "accepted" : "revise", result: { sent
   assert.deepEqual(told.outcomes, ["accepted", "revise"]);
   assert.deepEqual(told.items.map((i) => [i.record, i.slot, i.verdict, i.comment]), [["sheet/4", "front", "approved", null], ["sheet/4", "side", "changes", "Arm is too long"]]);
   assert.equal(told.words, "Close.");
+  assert.equal(told.answeredIn, "viewer");
+  assert.equal(told.relay, null);
   const visit = (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0];
   assert.equal(visit.outcome, "revise");
   assert.deepEqual(visit.answer.review.items.map((i) => [i.label, i.verdictLabel, i.comment]), [["Front", "Approve", undefined], ["Side", "Needs changes", "Arm is too long"]]);

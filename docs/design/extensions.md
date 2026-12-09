@@ -132,6 +132,7 @@ The command prints the items it asks about under `review.items`, each with its `
   "asked": "2026-12-09T10:38:01.416Z",
   "outcomes": ["accepted", "revise"],
   "words": "Close.",
+  "answeredIn": "viewer", "relay": null,
   "items": [
     { "id": "3f2a…:day", "record": "concept/ember-cage/19", "type": "jam/concept", "title": "Ember cage · v19",
       "slot": "day", "role": "view", "label": "Day", "verdict": "approved", "comment": null }
@@ -139,7 +140,7 @@ The command prints the items it asks about under `review.items`, each with its `
 }
 ```
 
-It records the verdicts in the tool's own store and prints `{"outcome": "revise", "result": {…}}` with one of the step's outcomes. The visit finishes with that outcome and the result, plus `words` when given; the verdicts are kept on the visit's answer. If the command fails, nothing is recorded and the person sees the error and can send again. The same answer can reach the command twice after an interruption, so key what it records on the visit ID and `asked`. An agent passing on a review given elsewhere uses `overmaind answer RUN VISIT --verdicts '{"items":[{"id":"…","verdict":"approved"}]}' --relay WHERE`. If the extension is disabled, the viewer says so and the step waits for an agent to relay the answer.
+`answeredIn` is `viewer` when the person answered in the viewer and `relay` when an agent passed on an answer given elsewhere, with `relay` naming where. overmaind identifies no one, so a tool that records who decided should treat a viewer answer as the person at that viewer and a relayed one as reported by an agent. It records the verdicts in the tool's own store and prints `{"outcome": "revise", "result": {…}}` with one of the step's outcomes. The visit finishes with that outcome and the result, plus `words` when given; the verdicts are kept on the visit's answer. If the command fails, nothing is recorded and the person sees the error and can send again. The same answer can reach the command twice after an interruption, so key what it records on the visit ID and `asked`. An agent passing on a review given elsewhere uses `overmaind answer RUN VISIT --verdicts '{"items":[{"id":"…","verdict":"approved"}]}' --relay WHERE`. If the extension is disabled, the viewer says so and the step waits for an agent to relay the answer.
 
 A tool can supply a direct action link when it reports a wait. Configure its exact HTTP or HTTPS origin in `toolOrigins` in the project registry, or in a machine-local `.overmaind/extensions.local.json` containing `{"version":1,"toolOrigins":["https://review.example"]}`. `overmaind init` adds that local file to the project's ignore rules. Any authorized viewer user can follow the link. Keep claims and credentials out of the URL.
 
