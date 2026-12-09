@@ -498,18 +498,20 @@ test("an extension's review: the person judges each item and the extension picks
     await writeFile(join(project, "exports", slot + ".png"), bytes);
     artifacts.push({ role: "view", slot, label: slot === "front" ? "Front" : "Side", file: "exports/" + slot + ".png", mediaType: "image/png", sha256: createHash("sha256").update(bytes).digest("hex") });
   }
-  await writeFile(join(project, "decide.mjs"), `
+  // The tool keeps its manifest and decide script in its own folder.
+  await mkdir(join(project, "tools/studio"), { recursive: true });
+  await writeFile(join(project, "tools/studio/decide.mjs"), `
 import { readFileSync, writeFileSync } from "node:fs";
 const input = JSON.parse(readFileSync(0, "utf8"));
 writeFileSync("decided.json", JSON.stringify(input));
 const ok = input.items.every((i) => i.verdict === "approved");
 console.log(JSON.stringify({ outcome: ok ? "accepted" : "revise", result: { sentBack: input.items.filter((i) => i.verdict !== "approved").map((i) => i.label) } }));
 `);
-  await writeFile(join(project, ".overmaind/extensions.json"), JSON.stringify({ version: 1, enabled: ["tool.json"], exportRoots: ["exports"] }));
-  await writeFile(join(project, "tool.json"), JSON.stringify({
+  await writeFile(join(project, ".overmaind/extensions.json"), JSON.stringify({ version: 1, enabled: ["tools/studio/tool.json"], exportRoots: ["exports"] }));
+  await writeFile(join(project, "tools/studio/tool.json"), JSON.stringify({
     version: 1, id: "studio", capabilities: {
       "visit-results/v1": { types: { sheet: { label: "Sheet", presentations: ["image", "file"] } } },
-      "reviews/v1": { kinds: { sheet: { label: "Sheet review", decide: [process.execPath, "decide.mjs"], verdicts: [
+      "reviews/v1": { kinds: { sheet: { label: "Sheet review", decide: [process.execPath, "./decide.mjs"], verdicts: [
         { name: "approved", label: "Approve" }, { name: "changes", label: "Needs changes" }, { name: "rejected", label: "Reject" },
       ] } } },
     },
@@ -552,6 +554,12 @@ console.log(JSON.stringify({ outcome: ok ? "accepted" : "revise", result: { sent
   assert.deepEqual(next.previous, { sentBack: ["Side"], words: "Close." });
   const listed = (await getJSON(base, "/api/extensions")).body.extensions[0].capabilities.find((c) => c.name === "reviews/v1");
   assert.deepEqual(listed.reviews, [{ id: "studio/sheet", label: "Sheet review", verdicts: ["Approve", "Needs changes", "Reject"] }]);
+
+  const tool = JSON.parse(await readFile(join(project, "tools/studio/tool.json"), "utf8"));
+  tool.capabilities["reviews/v1"].kinds.sheet.decide = [process.execPath, "../../../decide.mjs"];
+  await writeFile(join(project, "tools/studio/tool.json"), JSON.stringify(tool));
+  const escaped = (await getJSON(base, "/api/extensions")).body.extensions[0].problems;
+  assert.ok(escaped.some((p) => /outside the project/.test(p)), escaped.join("; "));
 });
 
 test("an agent passes on an answer given elsewhere and says where", async (t) => {

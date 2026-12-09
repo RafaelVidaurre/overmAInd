@@ -109,7 +109,7 @@ A review kind lets a person judge each published item on a step, and lets the ex
             { "name": "changes", "label": "Needs changes" },
             { "name": "rejected", "label": "Reject" }
           ],
-          "decide": ["node", "tools/jam/bin/jam.mjs", "overmaind-decide"]
+          "decide": ["node", "./jam.mjs", "decide"]
         }
       }
     }
@@ -117,7 +117,7 @@ A review kind lets a person judge each published item on a step, and lets the ex
 }
 ```
 
-The kind's ID is `jam/catalog`. It has two to six verdicts. The producer publishes the items on the visit, then waits for the review:
+The kind's ID is `jam/catalog`. It has two to six verdicts. A `decide` argument that starts with `./` or `../` names a file relative to the manifest, so a tool can ship its manifest and script together wherever the project keeps the tool; it must stay inside the project. Other arguments pass through unchanged. The producer publishes the items on the visit, then waits for the review:
 
 ```sh
 overmaind wait RUN VISIT --claim KEY --reason "Review the concept" --question @brief.md \

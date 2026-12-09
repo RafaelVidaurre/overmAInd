@@ -9,6 +9,10 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Upgrading to 0.14.1
+
+Install the matching CLI and skills. Nothing else changes: storage, claims and runs are as in 0.14.0. A review kind's `decide` arguments that start with `./` or `../` now resolve against the manifest's folder instead of the project root; such a path must stay inside the project. A manifest that relied on 0.14.0 resolving `./` from the project root should name the path without `./` or relative to the manifest. 0.14.0 runs manifest-relative commands from the project root, so a tool that ships them needs 0.14.1.
+
 ## Upgrading to 0.14.0
 
 Install the matching CLI and skills, then restart the viewer. Run storage remains format 3; nothing is migrated and claims stay valid. Extensions can declare review kinds with the `reviews/v1` capability, and `wait --review KIND` asks a person to judge each published item. The kind and the verdicts are new optional fields on the wait and the answer. Older CLIs and viewers ignore them: 0.13.0 lists the capability as unsupported, cannot ask or record a review, and shows a review wait as a plain decision. Upgrade the viewer with the CLI before a workflow uses `--review`. Rolling back to 0.13.0 keeps every run readable; answer open reviews by having an agent relay them after upgrading again.

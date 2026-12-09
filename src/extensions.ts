@@ -8,7 +8,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fields, requireThat } from "./model.js";
 
 const configFile = ".overmaind/extensions.json";
@@ -174,8 +174,12 @@ export interface ReviewKind {
 export const REVIEWS = "reviews/v1";
 export const SUPPORTED_CAPABILITIES = ["visit-results/v1", REVIEWS];
 
-/** Read one review kind from a manifest, or explain what is wrong with it. */
-export function reviewKind(name: string, def: unknown): ReviewKind {
+/**
+ * Read one review kind from a manifest, or explain what is wrong with it.
+ * Decide arguments that start with ./ or ../ name files beside the manifest,
+ * so a tool can ship its manifest wherever the project keeps the tool.
+ */
+export function reviewKind(name: string, def: unknown, root: string, manifest: string): ReviewKind {
   requireThat(identifier(name) && fields(def), "Invalid review kind " + name + ".");
   const verdicts = def.verdicts;
   requireThat(
@@ -192,7 +196,13 @@ export function reviewKind(name: string, def: unknown): ReviewKind {
     Array.isArray(decide) && decide.length > 0 && decide.length <= 32 && decide.every((a) => typeof a === "string" && a.length > 0 && a.length <= 1024),
     "Review kind " + name + " needs a decide command.",
   );
-  return { label: shortText(def.label, "label", 80), verdicts: list, decide: decide as string[] };
+  const command = (decide as string[]).map((arg) => {
+    if (!arg.startsWith("./") && !arg.startsWith("../")) return arg;
+    const path = resolve(dirname(manifest), arg);
+    requireThat(isWithin(root, path), "The decide command of " + name + " names a file outside the project.");
+    return path;
+  });
+  return { label: shortText(def.label, "label", 80), verdicts: list, decide: command };
 }
 
 export function registry(root: string) {
@@ -228,7 +238,7 @@ export function registry(root: string) {
       if (cap === REVIEWS) {
         requireThat(fields(contribution) && fields(contribution.kinds), "Expected review kinds in " + file);
         for (const [name, def] of Object.entries(contribution.kinds))
-          reviews.set(doc.id + "/" + name, reviewKind(name, def));
+          reviews.set(doc.id + "/" + name, reviewKind(name, def, root, projectPath(root, file)));
         continue;
       }
       if (cap !== "visit-results/v1") {
@@ -379,7 +389,7 @@ export function describeExtensions(root: string): ExtensionsView {
         }
         for (const [kind, def] of Object.entries(contribution.kinds)) {
           try {
-            const k = reviewKind(kind, def);
+            const k = reviewKind(kind, def, root, projectPath(root, file));
             cap.reviews.push({ id: (ext.id ?? "?") + "/" + kind, label: k.label, verdicts: k.verdicts.map((v) => v.label) });
           } catch (error) {
             ext.problems.push(message(error));
