@@ -1164,7 +1164,7 @@ export function createVisits(ctx) {
       if (left.length && left.length < n && !sending())
         rest.append(
           h("span", { class: "hint", text: "Mark the " + (left.length === 1 ? "one" : left.length) + " left as" }),
-          r.verdicts.map((v) =>
+          ...r.verdicts.map((v) =>
             h("button", { type: "button", class: "btn secondary rv-rest-btn tone-" + tone(v.name), onclick: () => {
               for (const i of left) draft.verdicts[i.id] = v.name;
               paint();
