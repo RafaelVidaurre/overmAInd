@@ -2,11 +2,14 @@
 // npm execution path used by an installed agent skill.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,6 +44,28 @@ if (!baselines.length)
   throw new Error("No earlier releases available for upgrade tests.");
 for (const baseline of baselines) testUpgrade(baseline);
 
+function releaseOrder(tag) {
+  return tag.slice(1).split(".").map(Number);
+}
+
+function earlier(tag, than) {
+  const [a, b] = [releaseOrder(tag), releaseOrder(than)];
+  const index = a.findIndex((part, i) => part !== b[i]);
+  return index >= 0 && a[index] < b[index];
+}
+
+function releasePackageName(tag) {
+  return tag === "v0.1.0" ? "overmaind.tgz" : `overmaind-${tag.slice(1)}.tgz`;
+}
+
+function releasePackage(tag) {
+  return execFileSync(
+    "git",
+    ["show", tag + ":skills/overmaind-run/assets/" + releasePackageName(tag)],
+    { cwd: root, maxBuffer: 16 * 1024 * 1024 },
+  );
+}
+
 function testUpgrade(baseline) {
   // Published migration implementations are append-only. Check the actual
   // tagged source, including pending worktree edits, before exercising it.
@@ -56,40 +81,52 @@ function testUpgrade(baseline) {
       { cwd: root },
     );
   const assets = "skills/overmaind-run/assets/";
-  const oldName =
-    baseline === "v0.1.0"
-      ? "overmaind.tgz"
-      : `overmaind-${baseline.slice(1)}.tgz`;
-  const oldPackage = execFileSync(
-    "git",
-    ["show", baseline + ":" + assets + oldName],
-    {
-      cwd: root,
-      maxBuffer: 16 * 1024 * 1024,
-    },
-  );
+  const oldName = releasePackageName(baseline);
+  const oldPackage = releasePackage(baseline);
   const project = mkdtempSync(join(tmpdir(), "overmaind-upgrade-"));
   const filename = `overmaind-${current}.tgz`;
   let installed = join(project, oldName);
   const env = { ...process.env, OVERMAIND_STATE_DIR: join(project, "state") };
-  function cli(...args) {
-    return JSON.parse(
-      execFileSync(
-        process.execPath,
-        [
-          process.env.npm_execpath,
-          "exec",
-          "--yes",
-          "--prefer-offline",
-          "--package=" + installed,
-          "--",
-          "overmaind",
-          ...args,
-          "--json",
-        ],
-        { cwd: project, env, encoding: "utf8" },
-      ),
+  function run(...args) {
+    return execFileSync(
+      process.execPath,
+      [
+        process.env.npm_execpath,
+        "exec",
+        "--yes",
+        "--prefer-offline",
+        "--package=" + installed,
+        "--",
+        "overmaind",
+        ...args,
+        "--json",
+      ],
+      { cwd: project, env, encoding: "utf8", stdio: "pipe" },
     );
+  }
+  function cli(...args) {
+    return JSON.parse(run(...args));
+  }
+  function refusal(...args) {
+    try {
+      run(...args);
+    } catch (error) {
+      return error.stderr;
+    }
+    assert.fail(`${baseline} accepted overmaind ${args[0]} after the upgrade`);
+  }
+  function state() {
+    const files = readdirSync(env.OVERMAIND_STATE_DIR, { recursive: true })
+      .filter((file) =>
+        statSync(join(env.OVERMAIND_STATE_DIR, file)).isFile(),
+      )
+      .sort();
+    return files.map((file) => [
+      file,
+      createHash("sha256")
+        .update(readFileSync(join(env.OVERMAIND_STATE_DIR, file)))
+        .digest("hex"),
+    ]);
   }
   try {
     assert.deepEqual(
@@ -120,11 +157,57 @@ function testUpgrade(baseline) {
       "Waiting for the start time.",
     );
     const history = cli("history", draft.run);
+    // Earlier releases refuse format 4, so the work they must do on a project
+    // happens before it is upgraded.
+    let named;
+    if (baseline === "v0.8.0") {
+      // 0.8.0 advances a named run and keeps its name. It cannot name a run
+      // itself, so the last format 3 release names it.
+      installed = join(project, releasePackageName("v0.21.0"));
+      writeFileSync(installed, releasePackage("v0.21.0"));
+      const started = cli(
+        "start",
+        "draft.md",
+        "--name",
+        "Lunch announcement",
+        "--input",
+        '{"brief":"Announce lunch"}',
+      );
+      installed = join(project, oldName);
+      const next = cli(...started.command, "--result", '{"draft":"Lunch at noon."}');
+      named = { run: started.run, next };
+    }
+    let held, reword;
+    if (baseline === "v0.20.0") {
+      // 0.20.0 gave a claimed visit a step's new wording but kept its old
+      // signature, so the next edit anywhere set the visit aside.
+      const text = readFileSync(source, "utf8");
+      reword = (from, to) => writeFileSync(join(project, "reword.md"), text.replace("## Draft\n\n", "## Draft\n\n" + from).replace("# Revise a draft\n\n", "# Revise a draft\n\n" + to));
+      reword("", "");
+      held = cli("start", "reword.md", "--input", '{"brief":"Announce lunch"}');
+      reword("Keep it short. ", "");
+      assert.equal(cli("next", held.run, "--claim", held.claim).visit, held.visit);
+    }
     installed = join(project, filename);
     copyFileSync(join(root, assets, filename), installed);
     assert.equal(cli("--version").version, current);
     const migrated = cli("migrate");
     assert.deepEqual(cli("migrate"), migrated);
+    if (baseline !== "v0.1.0" && earlier(baseline, "v0.22.0")) {
+      // Guarded releases before 0.22.0 would ask a review about every
+      // publication on its visit, so they refuse format 4 without touching it.
+      // 0.1.0 has no format check.
+      const upgraded = state();
+      assert.ok(upgraded.length, "the upgraded state directory has files");
+      installed = join(project, oldName);
+      for (const args of [
+        ["history", draft.run],
+        ["start", "draft.md", "--input", '{"brief":"Announce lunch"}'],
+      ])
+        assert.match(refusal(...args), /UNSUPPORTED_STORAGE_FORMAT/);
+      installed = join(project, filename);
+      assert.deepEqual(state(), upgraded);
+    }
     assert.deepEqual(cli("history", draft.run), history);
     assert.equal(cli("status", draft.run).status, "waiting");
     assert.equal(cli("resume", draft.run).status, "busy");
@@ -158,27 +241,16 @@ function testUpgrade(baseline) {
       readFileSync(join(project, "draft.md")),
       readFileSync(source),
     );
-    if (baseline === "v0.8.0") {
-      const named = cli("start", "draft.md", "--name", "Lunch announcement", "--input", '{"brief":"Announce lunch"}');
-      installed = join(project, oldName);
-      const next = cli(...named.command, "--result", '{"draft":"Lunch at noon."}');
-      installed = join(project, filename);
+    if (named) {
       const status = cli("status", named.run);
       assert.equal(status.name, "Lunch announcement");
-      assert.equal(status.visit, next.visit);
+      assert.equal(status.visit, named.next.visit);
+      const delivery = cli(...named.next.command, "--outcome", "accepted");
+      assert.equal(delivery.step, "deliver");
+      assert.equal(cli("status", named.run).name, "Lunch announcement");
     }
-    if (baseline === "v0.20.0") {
-      // 0.20.0 gave a claimed visit a step's new wording but kept its old
-      // signature, so the next edit anywhere set the visit aside.
-      const text = readFileSync(source, "utf8");
-      const edit = (from, to) => writeFileSync(join(project, "reword.md"), text.replace("## Draft\n\n", "## Draft\n\n" + from).replace("# Revise a draft\n\n", "# Revise a draft\n\n" + to));
-      edit("", "");
-      installed = join(project, oldName);
-      const held = cli("start", "reword.md", "--input", '{"brief":"Announce lunch"}');
-      edit("Keep it short. ", "");
-      assert.equal(cli("next", held.run, "--claim", held.claim).visit, held.visit);
-      installed = join(project, filename);
-      edit("Keep it short. ", "Say thanks. ");
+    if (held) {
+      reword("Keep it short. ", "Say thanks. ");
       assert.equal(cli("next", held.run, "--claim", held.claim).visit, held.visit, "a reworded claimed visit survives a later edit");
     }
     console.log(
