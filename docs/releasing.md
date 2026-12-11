@@ -9,6 +9,12 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
+## Unreleased — review publication selection
+
+Back up the complete state directory with writers and viewers stopped, as described under **Upgrading to 0.4.0**. Install matching CLI and skills, then restart the viewer. The first write or `overmaind migrate` upgrades a project's database to format 4. Existing visits, claims, pending reviews and recorded answers carry over. A new review wait records the publication receipts it asks about. A format 3 review still uses its visit's attachments until it is answered or replaced. Tools can select the receipts for a pending review with repeatable `wait --review-publication RECEIPT` alongside `--review KIND`.
+
+Earlier guarded releases refuse format 4 because they would ask about every publication on the visit. To roll back, stop overmAInd, set aside the upgraded state directory and restore the whole pre-upgrade backup and matching workflow definitions before starting the earlier CLI or viewer. Keep the upgraded directory to retain subsequent work.
+
 ## Upgrading to 0.21.0
 
 Install the matching CLI and skills, then restart the viewer. Storage format and claims are unchanged. A decision in the viewer now takes two steps: the person chooses an outcome, then sends it, so a click on an outcome or a key on a focused button no longer answers. Until the step after an answer finishes, the person can change it from the answered visit, and an agent can relay a change with `answer RUN VISIT --change --outcome NAME --relay WHERE`. The visits the earlier answer led to are set aside, an agent holding one is told so on its next command, and the visit keeps the earlier answer under `answer.replaces`. A review's verdicts cannot be changed this way. Rolling back to 0.20.1 keeps every run readable; it shows the latest answer and ignores `replaces`.

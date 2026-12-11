@@ -26,7 +26,7 @@ import {
   worklist,
   childCount,
 } from "./frontier.js";
-import { attach, verifyPublication } from "./publications.js";
+import { attach, reviewPublications, verifyPublication } from "./publications.js";
 import { attempt, Checks, Store } from "./services.js";
 
 const now = () => new Date().toISOString();
@@ -453,7 +453,7 @@ export function waitFor(
   action?: WaitAction,
   kind?: NonNullable<Visit["waits"]>[number]["kind"],
   question?: string,
-  review?: string,
+  review?: { kind: string; publications: string[] },
 ) {
   const work = worklist(session).find((w) => w.visit.id === token);
   const { visit, run } = work ?? {};
@@ -466,15 +466,18 @@ export function waitFor(
     !step.call && !step.check,
     "Only an agent step can report a wait.",
   );
+  requireThat(
+    reason === null || reason.trim(),
+    "Provide --reason explaining what the visit is waiting for.",
+  );
   const previous = visit.waits?.at(-1);
+  // Capture an open legacy review before another wait attaches a new candidate.
+  if (previous?.review && !previous.until && !previous.reviewPublications)
+    previous.reviewPublications = reviewPublications(visit.publications ?? []);
   if (reason === null) {
     if (previous && !previous.until) previous.until = now();
     return;
   }
-  requireThat(
-    reason.trim(),
-    "Provide --reason explaining what the visit is waiting for.",
-  );
   const waits = (visit.waits ??= []);
   if (
     previous?.reason === reason &&
@@ -482,13 +485,22 @@ export function waitFor(
     previous.action?.url === action?.url &&
     previous.kind === kind &&
     previous.question === question &&
-    previous.review === review &&
+    previous.review === review?.kind &&
+    (!review || same(previous.reviewPublications, review.publications)) &&
     previous.action?.label === action?.label
   )
     return;
-  const since = now();
+  // The viewer and the extension use "since" as the identity of this question.
+  const since = new Date(Math.max(Date.now(), previous ? Date.parse(previous.since) + 1 : 0)).toISOString();
   if (previous && !previous.until) previous.until = since;
-  waits.push({ since, reason, ...(action && { action }), ...(kind && { kind }), ...(question && { question }), ...(review && { review }) });
+  waits.push({
+    since,
+    reason,
+    ...(action && { action }),
+    ...(kind && { kind }),
+    ...(question && { question }),
+    ...(review && { review: review.kind, reviewPublications: review.publications }),
+  });
 }
 
 export function report(

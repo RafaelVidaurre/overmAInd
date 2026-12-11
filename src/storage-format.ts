@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { initialize } from "./migrations/001-initialize.js";
 import { namedStarts } from "./migrations/002-named-starts.js";
 import { visitPublications } from "./migrations/003-visit-publications.js";
+import { scopedReviews } from "./migrations/004-scoped-reviews.js";
 import { Problem } from "./model.js";
 
 interface Migration {
@@ -85,4 +86,5 @@ export const storage = new StorageMigrations([
   initialize,
   namedStarts,
   visitPublications,
+  scopedReviews,
 ]);

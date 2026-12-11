@@ -721,6 +721,104 @@ console.log(JSON.stringify({ outcome: "accepted", result: {} }));`);
   assert.deepEqual(answered.review.items.map((i) => [i.label, i.verdict]), [["Forge motion", "redo"]]);
 });
 
+test("a claimed wait can replace a stale review with the corrected publication", async (t) => {
+  const { project, state, cli, viewer } = await fixture(t);
+  const { createHash } = await import("node:crypto");
+  await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);
+  await mkdir(join(project, "exports"));
+  await writeFile(join(project, ".overmaind/extensions.json"), JSON.stringify({ version: 1, enabled: ["tool.json"], exportRoots: ["exports"] }));
+  await writeFile(join(project, "tool.json"), JSON.stringify({ version: 1, id: "studio", capabilities: {
+    "visit-results/v1": { types: { capture: { label: "Capture", presentations: ["file"] } } },
+    "reviews/v1": { kinds: { capture: { label: "Check capture", items: "publications", decide: [process.execPath, "./decide.mjs"], verdicts: [{ name: "keep" }, { name: "redo" }] } } },
+  } }));
+  await writeFile(join(project, "decide.mjs"), `
+import { appendFileSync, readFileSync } from "node:fs";
+const { items } = JSON.parse(readFileSync(0, "utf8"));
+appendFileSync("calls", items.map(i => i.record).join(",") + "\\n");
+if (items.some(i => i.record !== "corrected")) throw Error("stale capture");
+console.log(JSON.stringify({ outcome: "accepted" }));
+`);
+  const stage = async (record) => {
+    const file = "exports/" + record + ".txt";
+    await writeFile(join(project, file), record);
+    const sha256 = createHash("sha256").update(record).digest("hex");
+    const manifest = { type: "studio/capture", record, title: record, artifacts: [{ slot: "hud", role: "capture", label: "HUD", mediaType: "text/plain", file, sha256 }] };
+    await writeFile(join(project, "manifest.json"), JSON.stringify(manifest));
+    return (await cli("artifacts", "stage", "--manifest", "@manifest.json")).receipt;
+  };
+  const old = await stage("original");
+  const corrected = await stage("corrected");
+  const other = await stage("unrelated");
+  const work = await cli("start", "plan");
+  const wait = ["wait", work.run, work.visit, "--claim", work.claim, "--reason", "Check the capture", "--review", "studio/capture"];
+  const answer = (ids, ...extra) => cli("answer", work.run, work.visit, "--relay", "chat", "--verdicts",
+    JSON.stringify({ items: ids.map(id => ({ id, verdict: "keep", comment: "Checked" })) }), ...extra);
+  const history = async () => (await cli("history", work.run)).visits[0];
+  await cli(...wait, "--publication", old);
+  const both = await cli(...wait, "--publication", corrected);
+  const [oldId, correctedId] = both.review.items.map(i => i.id);
+  assert.deepEqual(both.review.items.map(i => i.record), ["original", "corrected"]);
+
+  // Format 3 kept one wait for these identical questions, with both receipts on the visit.
+  const { DatabaseSync } = await import("node:sqlite");
+  const [projectKey] = await readdir(state);
+  const db = new DatabaseSync(join(state, projectKey, "runs.sqlite"));
+  try {
+    const body = JSON.parse(db.prepare("SELECT body FROM sessions WHERE id=?").get(work.run).body);
+    const visit = body.runs[work.run].visits[0];
+    const [legacy] = visit.waits;
+    delete legacy.reviewPublications;
+    delete legacy.until;
+    visit.waits = [legacy];
+    db.prepare("UPDATE sessions SET body=? WHERE id=?").run(JSON.stringify(body), work.run);
+    db.exec("PRAGMA user_version=3");
+  } finally {
+    db.close();
+  }
+  await assert.rejects(answer([correctedId]), /verdict for original/);
+  await assert.rejects(answer([oldId, correctedId]), /stale capture/);
+  const base = await viewer();
+  const visit = async () => (await getJSON(base, "/api/runs/" + work.run)).body.runs[0].visits[0];
+  const legacy = await history();
+  const { decision: original } = await visit();
+  assert.deepEqual(original.review.items.map(i => i.id), [oldId, correctedId]);
+  assert.deepEqual(await cli("migrate"), { storageFormat: 4 });
+  assert.deepEqual(await history(), legacy);
+  const same = await cli(...wait, "--review-publication", old, "--review-publication", corrected);
+  assert.deepEqual(same.review.items, both.review.items);
+  const before = await history();
+  assert.equal(before.waits.length, 1);
+  assert.equal(before.waits[0].since, original.asked);
+
+  const scope = ["--review-publication", corrected];
+  await assert.rejects(cli(...wait, ...scope, "--review-publication", other), e => /attached to this visit/.test(e.stdout));
+  await assert.rejects(cli(...wait, "--publication", other, "--review-publication", "missing"), e => /attached to this visit/.test(e.stdout));
+  await assert.rejects(cli(...wait, ...scope, "--claim", "wrong"), e => /current claim/.test(e.stdout));
+  assert.deepEqual(await history(), before);
+  const current = await cli(...wait, "--publication", corrected, ...scope);
+  assert.deepEqual(current.review.items.map(i => i.id), [correctedId]);
+  const { decision } = await visit();
+  assert.notEqual(decision.asked, original.asked);
+  assert.deepEqual(decision.review.items.map(i => i.id), [correctedId]);
+  const replaced = await history();
+  assert.deepEqual(replaced.publications.map(p => p.receipt), [old, corrected]);
+  assert.deepEqual(replaced.waits.at(-2).reviewPublications, [old, corrected]);
+  assert.equal(replaced.waits.at(-2).until, decision.asked);
+  assert.deepEqual(replaced.waits.at(-1).reviewPublications, [corrected]);
+  await cli(...wait, "--publication", corrected, ...scope);
+  assert.deepEqual(await history(), replaced);
+  await assert.rejects(answer([correctedId], "--asked", original.asked), /changed after it was shown/);
+  await assert.rejects(answer([oldId, correctedId]), /Judge only the items/);
+  assert.equal((await answer([correctedId])).answered, true);
+  await cli("artifacts", "link", work.run, work.visit, "--publication", other, "--relation", "supplied");
+  assert.equal((await answer([correctedId])).answered, false);
+  assert.deepEqual((await visit()).answer.review.items.map(i => [i.label, i.verdict, i.comment]), [["corrected", "keep", "Checked"]]);
+  await assert.rejects(cli(...wait, "--review-publication", old), e => /current visit|current claim/.test(e.stdout));
+  assert.deepEqual((await history()).answer.review.items, [{ id: correctedId, verdict: "keep", comment: "Checked" }]);
+  assert.equal(await readFile(join(project, "calls"), "utf8"), "original,corrected\ncorrected\n");
+  assert.equal((await cli("resume", work.run)).step, "build");
+});
+
 test("an extension's review: the person judges each item and the extension picks the outcome", async (t) => {
   const { project, cli, viewer } = await fixture(t);
   await writeFile(join(project, ".overmaind/workflows/plan.md"), PLAN);

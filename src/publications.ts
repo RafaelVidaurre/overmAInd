@@ -319,6 +319,15 @@ export function attach(visit: Visit, ref?: PublicationRef): boolean {
   return true;
 }
 
+/** A question's illustrations are attachments, but only the other relations can be reviewed. */
+export function reviewPublications(refs: readonly PublicationRef[], selected?: readonly string[]): string[] {
+  const attached = new Set(refs.filter(ref => ref.relation !== "shown").map(ref => ref.receipt));
+  if (!selected) return [...attached];
+  for (const receipt of selected)
+    requireThat(attached.has(receipt), "Review publications must be attached to this visit. Attach the staged receipt with --publication.");
+  return [...new Set(selected)];
+}
+
 export function collectPublications(db: DatabaseSync) {
   const cutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
   db.prepare(

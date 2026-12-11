@@ -315,7 +315,7 @@ test("failed format 2 upgrade rolls back attachment tables and a retry preserves
     assert.equal(saved(), before);
     await cli("migrate");
     assert.equal(saved(), before);
-    assert.deepEqual(await cli("migrate"), { storageFormat: 3 });
+    assert.deepEqual(await cli("migrate"), { storageFormat: 4 });
     assert.equal((await cli(...waiting.command)).step, "publish");
   } finally {
     db.close();

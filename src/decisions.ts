@@ -1,8 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ReviewKind } from "./extensions.js";
 import { live, worklist } from "./frontier.js";
-import { destination, fields, Problem, requireThat, type Answer, type Json, type PublicationRef, type Run, type Session, type Visit } from "./model.js";
-import { publicationMetadata, publicId } from "./publications.js";
+import { destination, fields, Problem, requireThat, type Answer, type Json, type Run, type Session, type Visit } from "./model.js";
+import { publicationMetadata, publicId, reviewPublications } from "./publications.js";
 import { report, retire } from "./run.js";
 
 export const WORDS_LIMIT = 4000;
@@ -35,17 +35,15 @@ export interface ReviewItem {
   views: { slot: string; role: string; label: string; mediaType: string; index: number }[];
 }
 
-/**
- * The items a review covers: each published file on the visit, once, or each
- * publication, judged once with its files as views. The files a question shows
- * only illustrate it.
- */
-export function reviewItems(db: DatabaseSync, refs: readonly PublicationRef[], per: ReviewKind["items"] = "files"): ReviewItem[] {
-  const seen = new Set<string>();
+/** Format 3 reviews covered all of the visit's reviewable publications. */
+export function askedPublications(visit: Visit): string[] {
+  return visit.waits?.at(-1)?.reviewPublications ?? reviewPublications(visit.publications ?? []);
+}
+
+/** Each selected file, or each publication judged once with its files as views. */
+export function reviewItems(db: DatabaseSync, receipts: readonly string[], per: ReviewKind["items"] = "files"): ReviewItem[] {
   const items: ReviewItem[] = [];
-  for (const { receipt, relation } of refs) {
-    if (relation === "shown" || seen.has(receipt)) continue;
-    seen.add(receipt);
+  for (const receipt of receipts) {
     const data = publicationMetadata(db, receipt);
     if (!data) continue;
     const publication = publicId(receipt);

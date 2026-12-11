@@ -27,6 +27,7 @@ import {
   prepareFigures,
   preparePublication,
   publicationRef,
+  reviewPublications,
   savePublication,
   verifyPublication,
 } from "./publications.js";
@@ -35,7 +36,7 @@ import { display } from "./display.js";
 import { projectRoot } from "./project.js";
 import { Library, workflowDescription } from "./markdown.js";
 import { unreachedBindings } from "./reachability.js";
-import { answer, changeAnswer, judgements, openDecision, QUESTION_LIMIT, reviewItems } from "./decisions.js";
+import { answer, askedPublications, changeAnswer, judgements, openDecision, QUESTION_LIMIT, reviewItems } from "./decisions.js";
 import { WorkflowCatalog } from "./viewer/catalog.js";
 import {
   destination,
@@ -90,6 +91,7 @@ const help = `overmAInd · follow a Markdown workflow
     --approval                  Mark a wait as needing a person's decision
     --question TEXT|@FILE       Ask that decision in Markdown; a person answers in the viewer
     --review KIND               Ask for an extension's review of each published item, e.g. jam/catalog
+    --review-publication RECEIPT  Review only the named attachments (repeat for more than one)
     --processing                Report that an external job is executing
     --clear                     End the wait and retain this visit and claim
     --action-url URL [--action-label TEXT]   Open a human action from a waiting visit
@@ -197,6 +199,7 @@ const spec: Record<string, { min: number; max: number; flags?: string[] }> = {
       "action-label",
       "question",
       "review",
+      "review-publication",
     ],
   },
   answer: { min: 2, max: 2, flags: ["outcome", "verdicts", "words", "relay", "asked", "change"] },
@@ -243,6 +246,7 @@ const OPTIONS = {
   reason: { type: "string" },
   question: { type: "string" },
   review: { type: "string" },
+  "review-publication": { type: "string", multiple: true },
   verdicts: { type: "string" },
   change: { type: "boolean" },
   words: { type: "string" },
@@ -371,7 +375,8 @@ function main() {
   requireThat(!values.change || (cmd === "answer" && values.outcome), "--change takes the person's new --outcome.");
   const reviewKind = values.review === undefined ? undefined : registry(root).reviews.get(values.review);
   requireThat(values.review === undefined || reviewKind, "No enabled extension offers the review kind " + values.review + ". See overmaind extensions list.");
-  requireThat(!values.clear || !(values.reason !== undefined || values.processing || values.approval || values.question !== undefined || values["action-url"] || reference),
+  requireThat(!values["review-publication"] || reviewKind, "--review-publication requires --review KIND.");
+  requireThat(!values.clear || !(values.reason !== undefined || values.processing || values.approval || values.question !== undefined || reviewKind || values["action-url"] || reference),
     "Use wait --clear alone with the visit and claim.");
   const actionUrl = values["action-url"];
   const actionLabel = values["action-label"];
@@ -708,9 +713,16 @@ function main() {
                     (run.visits.indexOf(prior) + 1),
                 };
               if (cmd === "wait") {
+                const review = reviewKind && {
+                  kind: values.review!,
+                  publications: reviewPublications(
+                    [...(prior.publications ?? []), ...(reference ? [reference] : [])],
+                    values["review-publication"],
+                  ),
+                };
                 // Agents relaying a review elsewhere need each item's id.
-                const items = reviewKind
-                  ? reviewItems(db.db, [...(prior.publications ?? []), ...(reference ? [reference] : [])], reviewKind.items).map(
+                const items = review && reviewKind
+                  ? reviewItems(db.db, review.publications, reviewKind.items).map(
                       ({ id, label, title, record, slot, views }) =>
                         reviewKind.items === "publications" ? { id, label, title, record, slot: null, views: views.map((v) => v.label) } : { id, label, title, record, slot },
                     )
@@ -719,10 +731,7 @@ function main() {
                   !reviewKind || items.length,
                   "Publish the items to review on this visit with --publication first.",
                 );
-                if (shown?.prepared) {
-                  savePublication(db.db, shown.prepared);
-                  attach(prior, { receipt: shown.prepared.receipt, relation: "shown" });
-                }
+                if (shown?.prepared) savePublication(db.db, shown.prepared);
                 waitFor(
                   session,
                   prior.id,
@@ -730,8 +739,9 @@ function main() {
                   action && { url: action.url!, label: action.label },
                   values.processing ? "processing" : values.approval || question || reviewKind ? "approval" : undefined,
                   shown?.markdown ?? question,
-                  reviewKind && values.review,
+                  review,
                 );
+                if (shown?.prepared) attach(prior, { receipt: shown.prepared.receipt, relation: "shown" });
                 attach(prior, reference);
                 return {
                   response: acquire(session, { claim: key }),
@@ -799,16 +809,16 @@ function main() {
             // records the verdicts in its own tool and names the outcome.
             const kindId = asking?.review ?? prior.answer?.review?.kind;
             const kind = kindId ? registry(root).reviews.get(kindId) : undefined;
-            const items = yield* attempt(() => {
+            const { listed, items } = yield* attempt(() => {
               requireThat(kindId, "This step asks for one answer; use --outcome.");
               requireThat(kind, "The extension that offers " + kindId + " is not enabled here.");
-              return judgements(reviewItems(db.db, prior.publications ?? [], kind!.items), kind!, json(values.verdicts, null));
+              const listed = reviewItems(db.db, askedPublications(prior), kind.items);
+              return { listed, items: judgements(listed, kind, json(values.verdicts, null)) };
             });
             const review = { kind: kindId!, items };
             if (asking && (!values.asked || values.asked === asking.since)) {
               const run = Object.values(session.runs).find((r) => r.visits.includes(prior))!;
               const step = session.definitions[run.file].steps.find((x) => x.id === prior.step)!;
-              const listed = reviewItems(db.db, prior.publications ?? [], kind!.items);
               const decided = yield* (yield* Checks).execute(
                 kind!.decide,
                 {

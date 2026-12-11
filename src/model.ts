@@ -141,6 +141,8 @@ export interface Visit {
     question?: string;
     /** The extension review kind the person answers with, such as `jam/catalog`. */
     review?: string;
+    /** Ordered publication receipts this review was asked about. Absent on older waits. */
+    reviewPublications?: string[];
     until?: string;
   }[];
   /** A person's answer to the decision this visit waited on. */

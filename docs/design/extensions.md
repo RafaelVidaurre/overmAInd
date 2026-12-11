@@ -124,6 +124,15 @@ overmaind wait RUN VISIT --claim KEY --reason "Review the concept" --question @b
   --publication RECEIPT --relation made --review jam/catalog
 ```
 
+When a candidate changes during an open review, stage the corrected record and use its receipt in both places:
+
+```sh
+overmaind wait RUN VISIT --claim KEY --reason "Review the corrected capture" \
+  --review jam/catalog --publication NEW_RECEIPT --relation made --review-publication NEW_RECEIPT
+```
+
+`--publication` attaches the staged result to the visit. Each `--review-publication` selects one attachment for this question, including an attachment made by the same command. Repeat the selector for a review of several receipts. Omitting it selects all reviewable publications attached when the question is asked. The wait and its selection take effect together. The same claim can replace a pending review directly, and an identical retry keeps its `asked` timestamp. The viewer, relayed verdicts and the extension's `decide` command use the recorded selection. A page showing the earlier question must reload before answering. The visit history retains the earlier waits and attachments. A completed review keeps the person's verdicts.
+
 The command prints the items it asks about under `review.items`, each with its `id`, `label`, `title`, `record` and `slot`; an agent relaying the review uses those IDs. Each published file on the visit is an item, except files whose role is `preview` or `note`; a model's `preview` still stands for the model. A kind whose publications are each one change sets `"items": "publications"`: each publication on the visit is then one item, labelled with its title and judged once, and its files are the item's views. The person steps through the views with the arrow keys and gives the change one verdict, so a change shown as a whole screen and several close-ups, or as a before and after, is not judged file by file. Such an item's `slot` is `null` and it lists `views`, the labels of its files, in order. The default, `"items": "files"`, judges every file. The person picks a verdict for every item, may comment on each, and may add overall words. The viewer passes the answer to the CLI, which runs the `decide` command in the project the way it runs a named check: no shell, ten-second limit, run and visit IDs in `OVERMAIND_RUN_ID` and `OVERMAIND_VISIT_ID`. It receives one JSON object on stdin:
 
 ```json

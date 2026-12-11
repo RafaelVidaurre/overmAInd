@@ -1,5 +1,5 @@
 import { allowedToolUrl } from "../extensions.js";
-import { changeable, openDecision, reviewItems, type ReviewItem } from "../decisions.js";
+import { askedPublications, changeable, openDecision, reviewItems, type ReviewItem } from "../decisions.js";
 import { registry, type ReviewKind } from "../extensions.js";
 import { publicationMetadata, publicId } from "../publications.js";
 import { prose } from "./prose.js";
@@ -114,7 +114,7 @@ function reviewDTO(db: DatabaseSync, project: string, run: Run, n: number, visit
     kind = undefined;
   }
   if (!kind) return { kind: kindId, label: kindId, unavailable: true, verdicts: [], items: [] };
-  const items = reviewItems(db, visit.publications ?? [], kind.items);
+  const items = reviewItems(db, askedPublications(visit), kind.items);
   const content = (item: ReviewItem, index: number) => "/api/runs/" + run.id + "/visits/" + n + "/attachments/" + item.publication + "/" + index + "/content";
   return {
     kind: kindId,
@@ -166,7 +166,8 @@ function answerReviewDTO(db: DatabaseSync, project: string, visit: Visit) {
     verdicts = registry(project).reviews.get(review.kind)?.verdicts ?? [];
   } catch {}
   // Answers name items by file or by publication, whichever the kind judged when it was answered.
-  const items = new Map([...reviewItems(db, visit.publications ?? []), ...reviewItems(db, visit.publications ?? [], "publications")].map((i) => [i.id, i]));
+  const receipts = askedPublications(visit);
+  const items = new Map([...reviewItems(db, receipts), ...reviewItems(db, receipts, "publications")].map((i) => [i.id, i]));
   return {
     kind: review.kind,
     items: review.items.map((j) => ({
