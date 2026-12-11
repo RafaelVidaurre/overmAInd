@@ -9,11 +9,13 @@ The package manifest supplies the version for the CLI and both skill packages. S
 
 Storage format numbers cover the SQL tables and the session JSON. Increment the format when a prior guarded binary could misinterpret or overwrite the new representation. Check compatibility under the writer lock and migrate inside the existing transaction. Viewers and inspection commands must also read a compatible snapshot. A release that changes the layout must specify how to restore a consistent database backup before running an older incompatible binary.
 
-## Unreleased — review publication selection
+## Upgrading to 0.22.0
 
-Back up the complete state directory with writers and viewers stopped, as described under **Upgrading to 0.4.0**. Install matching CLI and skills, then restart the viewer. The first write or `overmaind migrate` upgrades a project's database to format 4. Existing visits, claims, pending reviews and recorded answers carry over. A new review wait records the publication receipts it asks about. A format 3 review still uses its visit's attachments until it is answered or replaced. Tools can select the receipts for a pending review with repeatable `wait --review-publication RECEIPT` alongside `--review KIND`.
+0.22.0 changes run storage to format 4. Stop every overmAInd process that uses the state directory, including the viewer and agents running an older skill-bundled CLI, and back up the complete state directory as described under **Upgrading to 0.4.0**. Install the matching CLI and skills, then restart the viewer. The first write or `overmaind migrate` upgrades a project's database to format 4. Existing visits, claims, pending reviews and recorded answers carry over.
 
-Earlier guarded releases refuse format 4 because they would ask about every publication on the visit. To roll back, stop overmAInd, set aside the upgraded state directory and restore the whole pre-upgrade backup and matching workflow definitions before starting the earlier CLI or viewer. Keep the upgraded directory to retain subsequent work.
+A review wait now records the publications it asks about. When a candidate changes after its review was asked, the agent can attach the corrected publication and ask about it alone with `wait --review KIND --review-publication RECEIPT`; repeat the flag to ask about several. The person then judges only the selected items, and earlier publications stay in the visit's history without needing a verdict. Without the flag a review asks about every reviewable publication attached at that moment, as before. A review asked before the upgrade keeps using its visit's attachments until it is answered or replaced.
+
+Releases 0.2.0 through 0.21.0 refuse format 4, because they would ask about every publication on the visit; 0.1.0 has no such check and must not be pointed at upgraded state. To roll back, stop overmAInd, move the upgraded state directory aside, restore the whole pre-upgrade backup and matching workflow definitions, and then start the earlier CLI or viewer. Keep the directory you moved aside to retain the work done since the upgrade.
 
 ## Upgrading to 0.21.0
 
